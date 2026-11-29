@@ -7,102 +7,338 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="/socket.io/socket.io.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <style>body { font-family: 'Prompt', sans-serif; }</style>
+    <style>
+        body { font-family: 'Prompt', sans-serif; background-color: #f3f4f6; }
+        @media print {
+            body * { visibility: hidden; }
+            #print-area, #print-area * { visibility: visible; }
+            #print-area { position: absolute; left: 0; top: 0; width: 100%; }
+        }
+    </style>
 </head>
-<body class="bg-gray-100 min-h-screen">
-    <nav class="bg-gray-900 text-white px-6 py-4 flex justify-between items-center">
-        <h1 class="text-lg font-bold">🍜 Smart Boat Noodle — ระบบพนักงาน & ห้องครัว</h1>
-        <span class="text-sm text-green-400">● เชื่อมต่อ Real-time</span>
+<body class="min-h-screen text-gray-800">
+
+    <!-- Top Navigation Bar -->
+    <nav class="bg-white border-b border-gray-200 sticky top-0 z-30">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap justify-between items-center gap-3">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-orange-600 text-white flex items-center justify-center text-xl shadow-sm">🍜</div>
+                <div>
+                    <h1 class="text-base sm:text-lg font-bold text-gray-900 leading-tight">Smart Boat Noodle POS</h1>
+                    <p class="text-xs text-gray-500">ระบบจัดการออเดอร์ ห้องครัว และโต๊ะอาหาร</p>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-3">
+                <div id="clock-badge" class="hidden sm:block text-xs font-medium text-gray-500 bg-gray-100 px-3 py-1.5 rounded-lg"></div>
+                <div class="flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-full text-xs font-semibold">
+                    <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <span>Real-time Online</span>
+                </div>
+                <button onclick="loadDashboard()" class="p-2 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 text-sm" title="รีเฟรชข้อมูล">🔄</button>
+            </div>
+        </div>
     </nav>
 
-    <div class="max-w-7xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <!-- 1. จัดการโต๊ะ & QR Code -->
-        <div class="bg-white rounded-2xl shadow-sm p-5">
-            <h2 class="text-lg font-bold mb-4">1. สถานะโต๊ะ & QR Code</h2>
-            <div id="tables-grid" class="grid grid-cols-2 gap-3"></div>
-        </div>
-
-        <!-- 2. หน้าจอรับออเดอร์เข้าครัว -->
-        <div class="bg-white rounded-2xl shadow-sm p-5">
-            <h2 class="text-lg font-bold mb-4">2. ออเดอร์เข้าครัว (ORDERS)</h2>
-            <div id="orders-list" class="space-y-4"></div>
-        </div>
-
-        <!-- 3. การเรียกพนักงาน -->
-        <div class="bg-white rounded-2xl shadow-sm p-5">
-            <h2 class="text-lg font-bold mb-4">3. แจ้งเตือนเรียกพนักงาน</h2>
-            <div id="requests-list" class="space-y-3"></div>
+    <!-- Summary KPI Bar -->
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 pt-5">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <p class="text-xs text-gray-500">โต๊ะที่เปิดให้บริการ</p>
+                <p id="stat-tables" class="text-2xl font-bold text-gray-900 mt-1">0 / 6</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <p class="text-xs text-gray-500">ออเดอร์ที่รอทำในครัว</p>
+                <p id="stat-orders" class="text-2xl font-bold text-orange-600 mt-1">0</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <p class="text-xs text-gray-500">ลูกค้าเรียกพนักงาน</p>
+                <p id="stat-requests" class="text-2xl font-bold text-amber-500 mt-1">0</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <p class="text-xs text-gray-500">ยอดค้างชำระรวมในร้าน</p>
+                <p id="stat-revenue" class="text-2xl font-bold text-emerald-600 mt-1">฿0.00</p>
+            </div>
         </div>
     </div>
 
+    <!-- Main 3-Column Workspace -->
+    <div class="max-w-7xl mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+        <!-- Column 1: จัดการโต๊ะ & QR Code (4 cols) -->
+        <section class="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
+                    <span>🪑</span> ผังโต๊ะ & QR Code
+                </h2>
+                <span class="text-xs text-gray-400">คลิกเปิดโต๊ะเพื่อสร้าง QR</span>
+            </div>
+            <div id="tables-grid" class="grid grid-cols-2 gap-3"></div>
+        </section>
+
+        <!-- Column 2: หน้าจอรับออเดอร์เข้าครัว (5 cols) -->
+        <section class="lg:col-span-5 bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
+                    <span>🔥</span> ออเดอร์เข้าครัว (Kitchen Display)
+                </h2>
+                <span class="text-xs text-gray-400">อัปเดตอัตโนมัติ</span>
+            </div>
+            <div id="orders-list" class="space-y-3.5 max-h-[70vh] overflow-y-auto pr-1"></div>
+        </section>
+
+        <!-- Column 3: ศูนย์แจ้งเตือนเรียกพนักงาน (3 cols) -->
+        <section class="lg:col-span-3 bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
+                    <span>🔔</span> เรียกพนักงาน
+                </h2>
+            </div>
+            <div id="requests-list" class="space-y-3"></div>
+        </section>
+    </div>
+
+    <!-- Modal 1: แสดง QR Code ประจำโต๊ะ (สแกนได้ทันทีจากหน้าจอ) -->
+    <div id="qr-modal" onclick="closeOnBackdrop(event, 'qr-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-6 text-center shadow-xl">
+            <div class="flex justify-between items-center mb-2">
+                <span class="text-xs font-semibold bg-orange-100 text-orange-700 px-2.5 py-1 rounded-full">Smart Boat Noodle</span>
+                <button onclick="closeModal('qr-modal')" class="text-gray-400 hover:text-gray-600 text-xl">✕</button>
+            </div>
+            <h3 id="qr-table-title" class="text-xl font-bold text-gray-900 mt-2">โต๊ะ 1</h3>
+            <p class="text-xs text-gray-500 mt-1">สแกน QR Code เพื่อสั่งอาหารและดูบิล</p>
+            <div class="my-5 p-4 bg-gray-50 rounded-2xl border border-gray-200 inline-block">
+                <img id="qr-img" src="" alt="QR Code" class="w-52 h-52 mx-auto rounded-lg">
+            </div>
+            <div class="space-y-2">
+                <a id="qr-direct-link" href="#" target="_blank" class="block w-full bg-orange-600 hover:bg-orange-700 text-white py-2.5 rounded-xl text-sm font-semibold">
+                    🔗 เปิดหน้าสั่งอาหารจำลอง (แท็บใหม่)
+                </a>
+                <button onclick="closeModal('qr-modal')" class="w-full bg-gray-100 text-gray-700 py-2.5 rounded-xl text-sm font-medium">ปิดหน้าต่าง</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 2: หน้าต่างรับชำระเงินและปิดโต๊ะ (PAYMENT) -->
+    <div id="checkout-modal" onclick="closeOnBackdrop(event, 'checkout-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-xl">
+            <div class="flex justify-between items-center pb-3 border-b border-gray-100">
+                <h3 id="chk-title" class="text-lg font-bold text-gray-900">เช็คบิล โต๊ะ 1</h3>
+                <button onclick="closeModal('checkout-modal')" class="text-gray-400 text-xl">✕</button>
+            </div>
+            <div class="py-5 text-center">
+                <p class="text-xs text-gray-500">ยอดเงินรวมที่ต้องชำระ</p>
+                <p id="chk-amount" class="text-3xl font-bold text-orange-600 mt-1">฿0.00</p>
+            </div>
+            <div class="mb-5">
+                <label class="block text-xs font-semibold text-gray-700 mb-2">เลือกช่องทางการชำระเงิน</label>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <label class="border rounded-xl p-3 flex items-center gap-2 cursor-pointer has-[:checked]:border-orange-500 has-[:checked]:bg-orange-50">
+                        <input type="radio" name="payMethod" value="QR PromptPay" checked class="accent-orange-600">
+                        <span class="text-sm font-medium">📱 QR โอนจ่าย</span>
+                    </label>
+                    <label class="border rounded-xl p-3 flex items-center gap-2 cursor-pointer has-[:checked]:border-orange-500 has-[:checked]:bg-orange-50">
+                        <input type="radio" name="payMethod" value="เงินสด (Cash)" class="accent-orange-600">
+                        <span class="text-sm font-medium">💵 เงินสด</span>
+                    </label>
+                </div>
+            </div>
+            <button onclick="confirmCheckout()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl font-semibold text-sm shadow-sm">
+                ✅ ยืนยันรับชำระเงิน & ปิดโต๊ะ
+            </button>
+        </div>
+    </div>
+
+    <!-- Modal 3: ตัวอย่างใบออเดอร์เข้าครัว (Print Kitchen Ticket) -->
+    <div id="ticket-modal" onclick="closeOnBackdrop(event, 'ticket-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-xs rounded-2xl p-5 shadow-xl">
+            <div id="print-area" class="font-mono text-xs text-gray-900 space-y-2 border border-dashed border-gray-300 p-4 rounded-lg">
+                <div class="text-center border-b border-dashed pb-2">
+                    <p class="font-bold text-sm">ใบสั่งอาหารเข้าครัว</p>
+                    <p id="tkt-header" class="mt-0.5"></p>
+                </div>
+                <div id="tkt-body" class="space-y-2 py-1"></div>
+                <div class="border-t border-dashed pt-2 text-center text-[11px] text-gray-500">
+                    Smart Boat Noodle System
+                </div>
+            </div>
+            <div class="flex gap-2 mt-4">
+                <button onclick="window.print()" class="flex-1 bg-gray-900 text-white py-2.5 rounded-xl text-xs font-semibold">🖨️ สั่งพิมพ์ใบครัว</button>
+                <button onclick="closeModal('ticket-modal')" class="px-4 bg-gray-100 text-gray-700 py-2.5 rounded-xl text-xs font-medium">ปิด</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="hidden fixed bottom-5 right-5 bg-gray-900 text-white text-xs px-4 py-3 rounded-xl shadow-lg z-50"></div>
+
     <script>
         const socket = io();
+        let currentOrders = [];
+        let checkoutTarget = null;
+
+        function updateClock() {
+            const now = new Date();
+            document.getElementById('clock-badge').textContent = now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+        setInterval(updateClock, 1000);
+        updateClock();
+
+        function showToast(msg) {
+            const t = document.getElementById('toast');
+            t.textContent = msg;
+            t.classList.remove('hidden');
+            setTimeout(() => t.classList.add('hidden'), 3000);
+        }
+
+        // เสียงแจ้งเตือนเบาๆ เมื่อมีออเดอร์หรือลูกค้าเรียก
+        function playBeep() {
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(880, ctx.currentTime);
+                osc.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.15);
+            } catch (e) {}
+        }
 
         async function loadDashboard() {
             const res = await fetch('/api/staff/dashboard');
             const { tables, orders, requests } = await res.json();
+            currentOrders = orders;
 
-            // Render Tables
+            // Update KPI Stats
+            const occupiedCount = tables.filter(t => t.STATUS === 'OCCUPIED').length;
+            const pendingOrdersCount = orders.filter(o => o.ORDERSTATUS !== 'SERVED').length;
+            const totalRev = tables.reduce((sum, t) => sum + Number(t.totalAmount || 0), 0);
+
+            document.getElementById('stat-tables').textContent = `${occupiedCount} / ${tables.length}`;
+            document.getElementById('stat-orders').textContent = pendingOrdersCount;
+            document.getElementById('stat-requests').textContent = requests.length;
+            document.getElementById('stat-revenue').textContent = `฿${totalRev.toFixed(2)}`;
+
+            // 1. Render Tables
             document.getElementById('tables-grid').innerHTML = tables.map(t => {
                 const isOpen = t.STATUS === 'OCCUPIED';
                 return `
-                    <div class="border rounded-xl p-3.5 ${isOpen ? 'border-orange-400 bg-orange-50' : 'border-gray-200'}">
-                        <div class="flex justify-between items-center mb-1">
-                            <span class="font-bold">${t.TABLENO}</span>
-                            <span class="text-xs px-2 py-0.5 rounded-full ${isOpen ? 'bg-orange-600 text-white' : 'bg-gray-200 text-gray-600'}">
-                                ${isOpen ? 'เปิดอยู่' : 'ว่าง'}
+                    <div class="border rounded-2xl p-3.5 transition ${isOpen ? 'border-orange-300 bg-orange-50/60' : 'border-gray-200 bg-white'}">
+                        <div class="flex justify-between items-center">
+                            <span class="font-bold text-gray-900">${t.TABLENO}</span>
+                            <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${isOpen ? 'bg-orange-600 text-white' : 'bg-gray-100 text-gray-500'}">
+                                ${isOpen ? 'เปิดใช้งาน' : 'ว่าง'}
                             </span>
                         </div>
                         ${isOpen ? `
-                            <p class="text-sm font-semibold text-gray-800 my-2">ยอดรวม: ฿${t.totalAmount.toFixed(2)}</p>
-                            <div class="flex flex-col gap-1.5 mt-2">
-                                <a href="/api/tables/${t.TABLEID}/qr" target="_blank" class="text-center text-xs bg-white border border-gray-300 py-1.5 rounded-lg hover:bg-gray-50">📱 ดู QR Code โต๊ะนี้</a>
-                                <button onclick="checkoutTable(${t.TABLEID}, ${t.SESSIONID}, ${t.totalAmount})" class="text-xs bg-green-600 text-white py-1.5 rounded-lg font-medium">💰 เช็คบิล / ปิดโต๊ะ</button>
+                            <div class="my-2.5">
+                                <p class="text-[11px] text-gray-500">รอบ #${t.SESSIONID}</p>
+                                <p class="text-base font-bold text-gray-900">฿${Number(t.totalAmount).toFixed(2)}</p>
+                            </div>
+                            <div class="space-y-1.5">
+                                <button onclick="showQrModal(${t.TABLEID}, '${t.TABLENO}', '${t.SESSION_TOKEN}')" class="w-full text-xs bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 py-1.5 rounded-lg font-medium">
+                                    📱 แสดง QR โต๊ะนี้
+                                </button>
+                                <button onclick="openCheckoutModal(${t.TABLEID}, '${t.TABLENO}', ${t.SESSIONID}, ${t.totalAmount})" class="w-full text-xs bg-emerald-600 hover:bg-emerald-700 text-white py-1.5 rounded-lg font-medium">
+                                    💰 เช็คบิล / ปิดโต๊ะ
+                                </button>
                             </div>
                         ` : `
-                            <button onclick="openTable(${t.TABLEID})" class="w-full mt-4 text-xs bg-gray-900 text-white py-2 rounded-lg font-medium">เปิดโต๊ะรับลูกค้า</button>
+                            <p class="text-xs text-gray-400 my-3">พร้อมรับลูกค้า</p>
+                            <button onclick="openTable(${t.TABLEID})" class="w-full text-xs bg-gray-900 hover:bg-gray-800 text-white py-2 rounded-xl font-medium">
+                                + เปิดโต๊ะรับลูกค้า
+                            </button>
                         `}
                     </div>
                 `;
             }).join('');
 
-            // Render Orders
-            document.getElementById('orders-list').innerHTML = orders.map(ord => `
-                <div class="border rounded-xl p-4 ${ord.ORDERSTATUS === 'PENDING' ? 'border-red-400 bg-red-50' : 'border-gray-200'}">
-                    <div class="flex justify-between items-center mb-2">
-                        <span class="font-bold text-base">${ord.TABLENO} (บิล #${ord.ORDERID})</span>
-                        <span class="text-xs font-bold px-2 py-1 rounded bg-white border">${ord.ORDERSTATUS}</span>
-                    </div>
-                    <div class="space-y-1.5 text-sm mb-3">
-                        ${ord.items.map(it => `
-                            <div class="border-b border-dashed pb-1">
-                                <p class="font-semibold">${it.ITEMNAME} x${it.QUANTITY}</p>
-                                <p class="text-xs text-gray-600">${it.options.join(', ')} ${it.SPECIALNOTE ? '⚠️ '+it.SPECIALNOTE : ''}</p>
-                            </div>
-                        `).join('')}
-                    </div>
-                    <div class="flex gap-2">
-                        ${ord.ORDERSTATUS === 'PENDING' ? `<button onclick="updateOrder(${ord.ORDERID}, 'COOKING')" class="flex-1 bg-orange-600 text-white text-xs py-2 rounded-lg font-semibold">รับออเดอร์ / กำลังทำ</button>` : ''}
-                        ${ord.ORDERSTATUS === 'COOKING' ? `<button onclick="updateOrder(${ord.ORDERID}, 'SERVED')" class="flex-1 bg-green-600 text-white text-xs py-2 rounded-lg font-semibold">เสิร์ฟแล้ว</button>` : ''}
-                    </div>
-                </div>
-            `).join('') || '<p class="text-gray-400 text-sm text-center py-6">ไม่มีออเดอร์ค้างในครัว</p>';
+            // 2. Render Orders
+            const statusBadge = {
+                PENDING: { label: 'ออเดอร์ใหม่', cls: 'bg-red-100 text-red-700 border-red-200', card: 'border-red-300 bg-red-50/40' },
+                COOKING: { label: 'กำลังปรุง', cls: 'bg-amber-100 text-amber-700 border-amber-200', card: 'border-amber-300 bg-amber-50/30' },
+                SERVED:  { label: 'เสิร์ฟแล้ว', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200', card: 'border-gray-200 bg-gray-50 opacity-75' }
+            };
 
-            // Render Service Requests
-            document.getElementById('requests-list').innerHTML = requests.map(r => `
-                <div class="border border-yellow-400 bg-yellow-50 rounded-xl p-3 flex justify-between items-center">
-                    <div>
-                        <p class="font-bold text-sm">${r.TABLENO}</p>
-                        <p class="text-sm text-gray-700">ต้องการ: <span class="font-semibold">${r.REQTYPE}</span></p>
+            document.getElementById('orders-list').innerHTML = orders.map(ord => {
+                const st = statusBadge[ord.ORDERSTATUS] || statusBadge.PENDING;
+                const timeStr = new Date(ord.ORDERTIME).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+                return `
+                    <div class="border rounded-2xl p-4 ${st.card}">
+                        <div class="flex justify-between items-center pb-2.5 border-b border-gray-200/70">
+                            <div>
+                                <span class="font-bold text-base text-gray-900">${ord.TABLENO}</span>
+                                <span class="text-xs text-gray-500 ml-1.5">บิล #${ord.ORDERID} • ${timeStr} น.</span>
+                            </div>
+                            <span class="text-xs font-semibold px-2.5 py-1 rounded-full border ${st.cls}">${st.label}</span>
+                        </div>
+
+                        <div class="divide-y divide-dashed divide-gray-200 my-2">
+                            ${ord.items.map(it => `
+                                <div class="py-2 text-sm">
+                                    <div class="flex justify-between font-semibold text-gray-900">
+                                        <span>${it.ITEMNAME}</span>
+                                        <span>x${it.QUANTITY}</span>
+                                    </div>
+                                    ${it.options.length ? `<p class="text-xs text-gray-600 mt-0.5">• ${it.options.join(', ')}</p>` : ''}
+                                    ${it.SPECIALNOTE ? `<p class="text-xs font-medium text-red-600 mt-0.5">⚠️ หมายเหตุ: ${it.SPECIALNOTE}</p>` : ''}
+                                </div>
+                            `).join('')}
+                        </div>
+
+                        <div class="flex items-center gap-2 pt-2">
+                            <button onclick="openTicketModal(${ord.ORDERID})" class="px-3 py-2 bg-white border border-gray-300 hover:bg-gray-50 rounded-xl text-xs font-medium text-gray-700" title="พิมพ์ใบเข้าครัว">
+                                🖨️ ใบครัว
+                            </button>
+                            ${ord.ORDERSTATUS === 'PENDING' ? `
+                                <button onclick="updateOrder(${ord.ORDERID}, 'COOKING')" class="flex-1 bg-orange-600 hover:bg-orange-700 text-white text-xs py-2 rounded-xl font-semibold shadow-sm">
+                                    รับออเดอร์ / เริ่มปรุง
+                                </button>
+                            ` : ''}
+                            ${ord.ORDERSTATUS === 'COOKING' ? `
+                                <button onclick="updateOrder(${ord.ORDERID}, 'SERVED')" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs py-2 rounded-xl font-semibold shadow-sm">
+                                    ✅ ปรุงเสร็จ / เสิร์ฟแล้ว
+                                </button>
+                            ` : ''}
+                        </div>
                     </div>
-                    <button onclick="doneRequest(${r.REQID})" class="bg-gray-900 text-white text-xs px-3 py-2 rounded-lg">รับทราบ</button>
-                </div>
-            `).join('') || '<p class="text-gray-400 text-sm text-center py-6">ไม่มีการเรียกพนักงาน</p>';
+                `;
+            }).join('') || '<div class="text-center text-gray-400 py-14 text-sm">ยังไม่มีออเดอร์เข้ามาในขณะนี้</div>';
+
+            // 3. Render Service Requests
+            document.getElementById('requests-list').innerHTML = requests.map(r => {
+                const timeStr = new Date(r.REQTIME).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+                return `
+                    <div class="border border-amber-300 bg-amber-50 rounded-2xl p-3.5 flex justify-between items-center gap-2">
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <span class="font-bold text-sm text-gray-900">${r.TABLENO}</span>
+                                <span class="text-[11px] text-gray-500">${timeStr} น.</span>
+                            </div>
+                            <p class="text-sm font-semibold text-amber-800 mt-0.5">${r.REQTYPE}</p>
+                        </div>
+                        <button onclick="doneRequest(${r.REQID})" class="bg-gray-900 hover:bg-gray-800 text-white text-xs px-3.5 py-2 rounded-xl font-medium shrink-0">
+                            รับทราบ
+                        </button>
+                    </div>
+                `;
+            }).join('') || '<div class="text-center text-gray-400 py-14 text-sm">ไม่มีการเรียกพนักงาน</div>';
         }
 
         async function openTable(tableId) {
             await fetch(`/api/staff/tables/${tableId}/open`, { method: 'POST' });
+            showToast(`เปิดโต๊ะ ${tableId} เรียบร้อยแล้ว`);
             loadDashboard();
+        }
+
+        function showQrModal(tableId, tableNo, sessionToken) {
+            const scanUrl = `${window.location.origin}/scan/${tableId}`;
+            const directUrl = `${window.location.origin}/?token=${sessionToken}`;
+            document.getElementById('qr-table-title').textContent = `${tableNo} (สแกนสั่งอาหาร)`;
+            // ใช้ QR API สร้างภาพ QR Code ที่คมชัดสแกนติดทันที
+            document.getElementById('qr-img').src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(scanUrl)}`;
+            document.getElementById('qr-direct-link').href = directUrl;
+            openModal('qr-modal');
         }
 
         async function updateOrder(orderId, status) {
@@ -116,20 +352,63 @@
 
         async function doneRequest(reqId) {
             await fetch(`/api/staff/service-requests/${reqId}/done`, { method: 'PATCH' });
+            showToast('เคลียร์รายการเรียกพนักงานแล้ว');
             loadDashboard();
         }
 
-        async function checkoutTable(tableId, sessionId, totalAmount) {
-            if (!confirm(`ยืนยันรับชำระเงิน โต๊ะ ${tableId} ยอดรวม ฿${totalAmount.toFixed(2)} และปิดโต๊ะ?`)) return;
-            await fetch(`/api/staff/tables/${tableId}/checkout`, {
+        function openCheckoutModal(tableId, tableNo, sessionId, totalAmount) {
+            checkoutTarget = { tableId, tableNo, sessionId, totalAmount: Number(totalAmount) };
+            document.getElementById('chk-title').textContent = `เช็คบิล ${tableNo}`;
+            document.getElementById('chk-amount').textContent = `฿${Number(totalAmount).toFixed(2)}`;
+            openModal('checkout-modal');
+        }
+
+        async function confirmCheckout() {
+            if (!checkoutTarget) return;
+            const payMethod = document.querySelector('input[name="payMethod"]:checked').value;
+            await fetch(`/api/staff/tables/${checkoutTarget.tableId}/checkout`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId, totalAmount, payMethod: 'QR PromptPay / Cash' })
+                body: JSON.stringify({
+                    sessionId: checkoutTarget.sessionId,
+                    totalAmount: checkoutTarget.totalAmount,
+                    payMethod
+                })
             });
+            closeModal('checkout-modal');
+            showToast(`ปิดบิล ${checkoutTarget.tableNo} (${payMethod}) เรียบร้อย`);
             loadDashboard();
         }
 
-        socket.on('staff_update', loadDashboard);
+        function openTicketModal(orderId) {
+            const ord = currentOrders.find(o => o.ORDERID === orderId);
+            if (!ord) return;
+            const timeStr = new Date(ord.ORDERTIME).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+            document.getElementById('tkt-header').textContent = `${ord.TABLENO} | บิล #${ord.ORDERID} | เวลา ${timeStr}`;
+            document.getElementById('tkt-body').innerHTML = ord.items.map(it => `
+                <div class="border-b border-dotted pb-1">
+                    <div class="flex justify-between font-bold">
+                        <span>${it.ITEMNAME}</span>
+                        <span>x${it.QUANTITY}</span>
+                    </div>
+                    ${it.options.length ? `<p class="text-[11px]">- ${it.options.join(', ')}</p>` : ''}
+                    ${it.SPECIALNOTE ? `<p class="text-[11px] font-bold">* ${it.SPECIALNOTE}</p>` : ''}
+                </div>
+            `).join('');
+            openModal('ticket-modal');
+        }
+
+        function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+        function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+        function closeOnBackdrop(e, id) { if (e.target.id === id) closeModal(id); }
+
+        socket.on('staff_update', (data) => {
+            playBeep();
+            if (data.type === 'NEW_ORDER') showToast('🔥 มีออเดอร์ใหม่เข้าครัว!');
+            if (data.type === 'SERVICE_REQUEST') showToast('🔔 ลูกค้ากดเรียกพนักงาน!');
+            loadDashboard();
+        });
+
         loadDashboard();
     </script>
 </body>
