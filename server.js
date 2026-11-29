@@ -151,6 +151,26 @@ app.post('/api/customer/service-request', async (req, res) => {
     }
 });
 
+// ================= API ล็อกอินพนักงาน (LOGIN & EMPLOYEE) =================
+app.post('/api/staff/login', async (req, res) => {
+    const { username, password } = req.body;
+    try {
+        const [rows] = await pool.query(
+            `SELECT e.EMPID, e.FIRSTNAME, e.LASTNAME, e.ROLE, l.TOKEN 
+             FROM LOGIN l 
+             JOIN EMPLOYEE e ON l.TOKEN = e.TOKEN 
+             WHERE l.USERNAME = ? AND l.PASSWORD = ?`,
+            [username, password]
+        );
+        if (rows.length === 0) {
+            return res.status(401).json({ error: 'ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง' });
+        }
+        res.json({ success: true, employee: rows[0] });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // ================= API ฝั่งพนักงานและห้องครัว =================
 app.get('/api/staff/dashboard', async (req, res) => {
     try {
@@ -175,10 +195,11 @@ app.get('/api/staff/dashboard', async (req, res) => {
         }
 
         const [orders] = await pool.query(`
-            SELECT o.*, dt.TABLENO
+            SELECT o.*, dt.TABLENO, e.FIRSTNAME AS EMP_NAME
             FROM ORDERS o
             JOIN TABLE_SESSION ts ON o.SESSIONID = ts.SESSIONID
             JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID
+            LEFT JOIN EMPLOYEE e ON o.EMPID = e.EMPID
             WHERE ts.ISACTIVE = 1
             ORDER BY FIELD(o.ORDERSTATUS, 'PENDING', 'COOKING', 'SERVED'), o.ORDERTIME ASC
         `);
@@ -227,9 +248,9 @@ app.post('/api/staff/tables/:tableId/open', async (req, res) => {
 
 app.patch('/api/staff/orders/:orderId/status', async (req, res) => {
     const { orderId } = req.params;
-    const { status } = req.body;
+    const { status, empId } = req.body;
     try {
-        await pool.query('UPDATE ORDERS SET ORDERSTATUS = ?, EMPID = 1 WHERE ORDERID = ?', [status, orderId]);
+        await pool.query('UPDATE ORDERS SET ORDERSTATUS = ?, EMPID = ? WHERE ORDERID = ?', [status, empId || 1, orderId]);
         io.emit('order_status_changed', { orderId, status });
         res.json({ success: true });
     } catch (err) {
