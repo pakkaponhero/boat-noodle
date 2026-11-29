@@ -210,18 +210,18 @@
     </div>
 
     <!-- Modal 4: ประวัติการชำระเงินและออเดอร์ย้อนหลัง -->
-<div id="staff-history-modal" onclick="closeOnBackdrop(event, 'staff-history-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-    <div class="bg-white w-full max-w-2xl rounded-3xl p-6 shadow-xl max-h-[85vh] flex flex-col">
-        <div class="flex justify-between items-center pb-3 border-b border-gray-100">
-            <div>
-                <h3 class="text-lg font-bold text-gray-900">📜 ประวัติบิลและการชำระเงินย้อนหลัง</h3>
-                <p id="hist-total-summary" class="text-xs text-emerald-600 font-semibold mt-0.5">ยอดขายรวมทั้งหมด: ฿0.00</p>
+    <div id="staff-history-modal" onclick="closeOnBackdrop(event, 'staff-history-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-2xl rounded-3xl p-6 shadow-xl max-h-[85vh] flex flex-col">
+            <div class="flex justify-between items-center pb-3 border-b border-gray-100">
+                <div>
+                    <h3 class="text-lg font-bold text-gray-900">📜 ประวัติบิลและการชำระเงินย้อนหลัง</h3>
+                    <p id="hist-total-summary" class="text-xs text-emerald-600 font-semibold mt-0.5">ยอดขายรวมทั้งหมด: ฿0.00</p>
+                </div>
+                <button onclick="closeModal('staff-history-modal')" class="text-gray-400 hover:text-gray-600 text-xl">✕</button>
             </div>
-            <button onclick="closeModal('staff-history-modal')" class="text-gray-400 hover:text-gray-600 text-xl">✕</button>
+            <div id="staff-history-list" class="flex-1 overflow-y-auto py-4 space-y-3"></div>
         </div>
-        <div id="staff-history-list" class="flex-1 overflow-y-auto py-4 space-y-3"></div>
     </div>
-</div>
 
     <div id="toast" class="hidden fixed bottom-5 right-5 bg-gray-900 text-white text-xs px-4 py-3 rounded-xl shadow-lg z-50"></div>
 
@@ -492,6 +492,41 @@
                 </div>
             `).join('');
             openModal('ticket-modal');
+        }
+
+        async function openHistoryModal() {
+            openModal('staff-history-modal');
+            const list = document.getElementById('staff-history-list');
+            list.innerHTML = '<p class="text-center text-gray-400 py-10 text-sm">กำลังโหลดข้อมูลประวัติ...</p>';
+
+            const res = await fetch('/api/staff/history');
+            const { payments } = await res.json();
+
+            const totalSales = payments.reduce((sum, p) => sum + Number(p.TOTALAMOUNT), 0);
+            document.getElementById('hist-total-summary').textContent = `ยอดขายรวม (${payments.length} บิลล่าสุด): ฿${totalSales.toFixed(2)}`;
+
+            list.innerHTML = payments.map(p => {
+                const paidTime = new Date(p.PAIDAT).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
+                return `
+                    <div class="border border-gray-200 rounded-2xl p-4 bg-gray-50/60">
+                        <div class="flex justify-between items-start pb-2 border-b border-gray-200">
+                            <div>
+                                <span class="font-bold text-gray-900">ใบเสร็จ #${p.PAYID} • ${p.TABLENO}</span>
+                                <p class="text-xs text-gray-500">ชำระเมื่อ: ${paidTime} น. • ช่องทาง: <span class="font-semibold text-gray-700">${p.PAYMETHOD}</span></p>
+                            </div>
+                            <span class="text-base font-bold text-emerald-600">฿${Number(p.TOTALAMOUNT).toFixed(2)}</span>
+                        </div>
+                        <div class="mt-2 space-y-1 text-xs text-gray-600">
+                            ${p.items.map(it => `
+                                <div class="flex justify-between">
+                                    <span>• ${it.ITEMNAME} x${it.QUANTITY} ${it.SPECIALNOTE ? '('+it.SPECIALNOTE+')' : ''}</span>
+                                    <span>฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            }).join('') || '<p class="text-center text-gray-400 py-10 text-sm">ยังไม่มีประวัติการชำระเงิน</p>';
         }
 
         function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
