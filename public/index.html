@@ -20,28 +20,34 @@
 
     <!-- Top Sticky Header -->
     <header class="sticky top-0 z-30 bg-white border-b border-gray-100">
-        <div class="flex items-center justify-between px-4 py-3">
-            <div class="flex items-center gap-2 bg-gray-100 px-3 py-1.5 rounded-full">
+        <div class="flex items-center justify-between px-4 py-3 gap-1.5">
+            <div class="flex items-center gap-1.5 bg-gray-100 px-2.5 py-1.5 rounded-full shrink-0">
                 <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                <span id="table-badge" class="text-xs sm:text-sm font-medium text-gray-800">กำลังโหลด...</span>
+                <span id="table-badge" class="text-xs font-medium text-gray-800">กำลังโหลด...</span>
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
                 <!-- ปุ่มแสดง/เปลี่ยนชื่อผู้สั่ง -->
-                <button onclick="openModal('guest-modal')" class="flex items-center gap-1 bg-orange-50 text-orange-700 border border-orange-200 px-2.5 py-1.5 rounded-full text-xs font-semibold">
+                <button onclick="openModal('guest-modal')" class="flex items-center gap-1 bg-orange-50 text-orange-700 border border-orange-200 px-2.5 py-1.5 rounded-full text-xs font-semibold active:scale-95 transition">
                     <span>👤</span>
-                    <span id="guest-name-badge">ระบุชื่อ</span>
+                    <span id="guest-name-badge" class="max-w-[64px] truncate">ระบุชื่อ</span>
+                </button>
+
+                <!-- ปุ่มแชร์ลิงก์ชวนเพื่อนร่วมโต๊ะ -->
+                <button onclick="shareTableLink()" class="flex items-center gap-1 bg-sky-50 text-sky-700 border border-sky-200 px-2.5 py-1.5 rounded-full text-xs font-semibold active:scale-95 transition" title="แชร์ลิงก์ให้เพื่อนร่วมโต๊ะ">
+                    <span>🔗</span>
+                    <span>ชวนเพื่อน</span>
                 </button>
 
                 <!-- Call Staff Bell Icon -->
-                <button onclick="openModal('service-modal')" class="w-9 h-9 rounded-full bg-gray-50 hover:bg-orange-50 flex items-center justify-center text-gray-700 border border-gray-200 transition active:scale-95" title="เรียกพนักงาน">
+                <button onclick="openModal('service-modal')" class="w-8 h-8 rounded-full bg-gray-50 hover:bg-orange-50 flex items-center justify-center text-gray-700 border border-gray-200 transition active:scale-95 shrink-0" title="เรียกพนักงาน">
                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
                     </svg>
                 </button>
 
                 <!-- Receipt / Order History Icon -->
-                <button onclick="openModal('history-modal')" class="w-9 h-9 rounded-full bg-gray-50 hover:bg-orange-50 flex items-center justify-center text-gray-700 border border-gray-200 relative transition active:scale-95" title="รายการที่สั่ง">
+                <button onclick="openModal('history-modal')" class="w-8 h-8 rounded-full bg-gray-50 hover:bg-orange-50 flex items-center justify-center text-gray-700 border border-gray-200 relative transition active:scale-95 shrink-0" title="รายการที่สั่ง">
                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                     </svg>
@@ -239,9 +245,14 @@
                 .replace(/'/g, '&#039;');
         }
 
-        if (token) {
-            socket.emit('join_table', token);
+        function joinTableRoom() {
+            if (token) {
+                socket.emit('join_table', token);
+            }
         }
+
+        joinTableRoom();
+        socket.on('connect', joinTableRoom);
 
         const foodImages = {
             1: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=400&q=80',
@@ -269,6 +280,29 @@
             t.textContent = msg;
             t.classList.remove('hidden');
             setTimeout(() => t.classList.add('hidden'), 2500);
+        }
+
+        async function shareTableLink() {
+            const shareUrl = window.location.href;
+            const shareData = {
+                title: 'สั่งอาหารร่วมกัน - Smart Boat Noodle',
+                text: `มาช่วยกันเลือกเมนูอาหารของ ${state.session?.TABLENO || 'โต๊ะเรา'} กัน!`,
+                url: shareUrl
+            };
+
+            if (navigator.share) {
+                try {
+                    await navigator.share(shareData);
+                    return;
+                } catch (err) {}
+            }
+
+            try {
+                await navigator.clipboard.writeText(shareUrl);
+                showToast('📋 คัดลอกลิงก์โต๊ะแล้ว! ส่งให้เพื่อนในแชทได้เลย');
+            } catch (err) {
+                prompt('คัดลอกลิงก์ด้านล่างส่งให้เพื่อนร่วมโต๊ะ:', shareUrl);
+            }
         }
 
         async function loadData() {
@@ -635,6 +669,12 @@
         socket.on('cart_updated', (updatedCart) => {
             state.cart = updatedCart;
             updateCartUI();
+        });
+
+        socket.on('guest_joined', (guest) => {
+            if (!currentGuest || guest.GUESTID !== currentGuest.GUESTID) {
+                showToast(`👋 ${guest.GUESTNAME} เข้าร่วมโต๊ะแล้ว`);
+            }
         });
 
         socket.on('order_status_changed', loadData);
