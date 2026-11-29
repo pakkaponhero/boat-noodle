@@ -233,6 +233,34 @@ app.get('/api/staff/dashboard', async (req, res) => {
     }
 });
 
+// ================= API ประวัติบิลและการชำระเงินย้อนหลัง =================
+app.get('/api/staff/history', async (req, res) => {
+    try {
+        const [payments] = await pool.query(`
+            SELECT p.*, ts.OPENED_AT, ts.CLOSED_AT, dt.TABLENO
+            FROM PAYMENT p
+            JOIN TABLE_SESSION ts ON p.SESSIONID = ts.SESSIONID
+            JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID
+            ORDER BY p.PAIDAT DESC LIMIT 50
+        `);
+
+        for (let pay of payments) {
+            const [items] = await pool.query(`
+                SELECT oi.QUANTITY, oi.UNITPRICE, oi.SPECIALNOTE, mi.ITEMNAME
+                FROM ORDERS o
+                JOIN ORDER_ITEM oi ON o.ORDERID = oi.ORDERID
+                JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID
+                WHERE o.SESSIONID = ?
+            `, [pay.SESSIONID]);
+            pay.items = items;
+        }
+
+        res.json({ payments });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.post('/api/staff/tables/:tableId/open', async (req, res) => {
     const { tableId } = req.params;
     const token = crypto.randomBytes(12).toString('hex');
