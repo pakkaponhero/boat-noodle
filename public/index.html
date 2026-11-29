@@ -78,7 +78,7 @@
         </button>
     </div>
 
-    <!-- Bottom Sheet 1: หมวดหมู่ทั้งหมด (เหมือนภาพตัวอย่าง) -->
+    <!-- Bottom Sheet 1: หมวดหมู่ทั้งหมด -->
     <div id="cat-drawer-modal" onclick="closeOnBackdrop(event, 'cat-drawer-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
         <div class="bg-white w-full max-w-md rounded-t-2xl p-5 animate-slide-up">
             <div class="flex justify-between items-center pb-3 border-b border-gray-100">
@@ -117,7 +117,7 @@
                         <button type="button" onclick="appendNote('ไม่ใส่เครื่องใน')" class="text-xs bg-gray-100 hover:bg-orange-50 text-gray-700 px-2.5 py-1 rounded-full border border-gray-200">+ ไม่ใส่เครื่องใน</button>
                         <button type="button" onclick="appendNote('เผ็ดน้อย')" class="text-xs bg-gray-100 hover:bg-orange-50 text-gray-700 px-2.5 py-1 rounded-full border border-gray-200">+ เผ็ดน้อย</button>
                     </div>
-                    <input id="modal-note" type="text" placeholder="ระบุข้อความเพิ่มเติมถึงครัว..." class="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-orange-500">
+                    <input id="modal-note" type="text" maxlength="150" placeholder="ระบุข้อความเพิ่มเติมถึงครัว..." class="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-orange-500">
                 </div>
             </div>
 
@@ -134,7 +134,7 @@
         </div>
     </div>
 
-    <!-- Bottom Sheet 3: เรียกพนักงาน 2x2 (เหมือนภาพตัวอย่าง) -->
+    <!-- Bottom Sheet 3: เรียกพนักงาน 2x2 -->
     <div id="service-modal" onclick="closeOnBackdrop(event, 'service-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
         <div class="bg-white w-full max-w-md rounded-t-3xl p-6 text-center animate-slide-up relative">
             <button onclick="closeModal('service-modal')" class="absolute top-4 right-5 text-gray-400 text-xl">✕</button>
@@ -177,7 +177,7 @@
         </div>
     </div>
 
-    <!-- Full Modal 5: รายการที่สั่ง & บิลค่าอาหาร (เหมือนภาพตัวอย่าง) -->
+    <!-- Full Modal 5: รายการที่สั่ง & บิลค่าอาหาร -->
     <div id="history-modal" class="hidden fixed inset-0 bg-white z-50 max-w-md mx-auto flex flex-col">
         <div class="flex items-center justify-between px-4 py-3.5 border-b border-gray-100">
             <button onclick="closeModal('history-modal')" class="text-gray-600 text-xl p-1">✕</button>
@@ -209,7 +209,22 @@
         const token = urlParams.get('token');
         const socket = io();
 
-        // รูปภาพอาหารประกอบแต่ละเมนูให้สวยงามเหมือน Wongnai
+        // ป้องกัน Stored XSS (Escape HTML Characters ทุกครั้งก่อน render)
+        function escapeHTML(str) {
+            if (str === null || str === undefined) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        // เข้าร่วม Socket Room เฉพาะของโต๊ะนี้
+        if (token) {
+            socket.emit('join_table', token);
+        }
+
         const foodImages = {
             1: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=400&q=80',
             2: 'https://images.unsplash.com/photo-1555126634-323283e090fa?auto=format&fit=crop&w=400&q=80',
@@ -242,9 +257,9 @@
                 document.body.innerHTML = '<div class="p-10 text-center"><h2 class="text-lg font-bold mb-2">⚠️ กรุณาสแกน QR Code จากโต๊ะอาหาร</h2><p class="text-sm text-gray-500">ไม่พบรหัส Token ของรอบโต๊ะ</p></div>';
                 return;
             }
-            const res = await fetch(`/api/customer/init/${token}`);
+            const res = await fetch(`/api/customer/init/${encodeURIComponent(token)}`);
             if (!res.ok) {
-                document.body.innerHTML = '<div class="p-10 text-center"><h2 class="text-lg font-bold text-red-600 mb-2">โต๊ะนี้ปิดให้บริการแล้ว</h2><p class="text-sm text-gray-500">ขอบคุณที่ใช้บริการครับ</p></div>';
+                document.body.innerHTML = '<div class="p-10 text-center"><h2 class="text-lg font-bold text-red-600 mb-2">โต๊ะนี้ปิดให้บริการแล้ว หรือหมดเวลาใช้งาน</h2><p class="text-sm text-gray-500">กรุณาติดต่อพนักงานครับ</p></div>';
                 return;
             }
             const data = await res.json();
@@ -262,13 +277,13 @@
 
             tabs.innerHTML = state.categories.map(c => `
                 <button onclick="selectCategory(${c.CATID})" id="tab-${c.CATID}" class="py-3 whitespace-nowrap transition ${activeCatId === c.CATID ? 'tab-active' : 'text-gray-500'}">
-                    ${c.CATNAME}
+                    ${escapeHTML(c.CATNAME)}
                 </button>
             `).join('');
 
             drawer.innerHTML = state.categories.map(c => `
                 <button onclick="selectCategory(${c.CATID}); closeModal('cat-drawer-modal');" class="w-full text-left py-3.5 px-1 text-sm font-medium text-gray-800 hover:text-orange-600 flex justify-between items-center">
-                    <span>${c.CATNAME}</span>
+                    <span>${escapeHTML(c.CATNAME)}</span>
                     <span class="text-xs text-gray-400">${state.menuItems.filter(m => m.CATID === c.CATID).length} รายการ</span>
                 </button>
             `).join('');
@@ -303,16 +318,17 @@
                 if (items.length === 0) return '';
                 return `
                     <section id="cat-${c.CATID}">
-                        <h2 class="text-lg font-bold text-gray-900 mb-3">${c.CATNAME}</h2>
+                        <h2 class="text-lg font-bold text-gray-900 mb-3">${escapeHTML(c.CATNAME)}</h2>
                         <div class="divide-y divide-gray-100">
                             ${items.map(item => {
-                                const imgSrc = item.IMAGE_URL || foodImages[item.ITEMID] || defaultFoodImg;
+                                const imgSrc = escapeHTML(item.IMAGE_URL || foodImages[item.ITEMID] || defaultFoodImg);
+                                const safeName = escapeHTML(item.ITEMNAME);
                                 const isAvail = item.ISAVAILABLE == 1;
                                 return `
                                     <div onclick="${isAvail ? `openItemModal(${item.ITEMID})` : ''}" class="py-3.5 flex gap-3.5 items-start ${isAvail ? 'cursor-pointer active:bg-gray-50' : 'opacity-50'}">
-                                        <img src="${imgSrc}" alt="${item.ITEMNAME}" class="w-24 h-24 rounded-xl object-cover bg-gray-100 shrink-0 border border-gray-100">
+                                        <img src="${imgSrc}" alt="${safeName}" class="w-24 h-24 rounded-xl object-cover bg-gray-100 shrink-0 border border-gray-100">
                                         <div class="flex-1 min-w-0 pt-0.5">
-                                            <h3 class="font-medium text-gray-900 text-base leading-snug">${item.ITEMNAME}</h3>
+                                            <h3 class="font-medium text-gray-900 text-base leading-snug">${safeName}</h3>
                                             <p class="text-sm text-gray-700 font-medium mt-1">฿${Number(item.BASEPRICE).toFixed(2)}</p>
                                             ${!isAvail ? '<span class="inline-block mt-1 text-[11px] bg-gray-200 text-gray-600 px-2 py-0.5 rounded">สินค้าหมด</span>' : ''}
                                         </div>
@@ -342,7 +358,7 @@
                     return `
                         <div>
                             <div class="flex justify-between items-center mb-2">
-                                <p class="text-sm font-semibold text-gray-800">${g.GROUPNAME}</p>
+                                <p class="text-sm font-semibold text-gray-800">${escapeHTML(g.GROUPNAME)}</p>
                                 <span class="text-[11px] text-gray-400">${isMulti ? 'เลือกได้หลายข้อ' : 'เลือก 1 ข้อ'}</span>
                             </div>
                             <div class="divide-y divide-gray-100 border border-gray-100 rounded-xl px-3">
@@ -350,7 +366,7 @@
                                     <label class="flex items-center justify-between text-sm py-3 cursor-pointer">
                                         <span class="flex items-center gap-2.5">
                                             <input type="${isMulti ? 'checkbox' : 'radio'}" name="grp-${g.GROUPID}" value="${ch.CHOICEID}" ${!isMulti && idx===0 ? 'checked' : ''} class="accent-orange-600 w-4 h-4">
-                                            <span class="text-gray-700">${ch.CHOICENAME}</span>
+                                            <span class="text-gray-700">${escapeHTML(ch.CHOICENAME)}</span>
                                         </span>
                                         <span class="text-xs text-gray-400">${Number(ch.EXTRAPRICE) > 0 ? '+฿'+Number(ch.EXTRAPRICE).toFixed(0) : ''}</span>
                                     </label>
@@ -371,7 +387,7 @@
         }
 
         function changeQty(delta) {
-            currentQty = Math.max(1, currentQty + delta);
+            currentQty = Math.max(1, Math.min(50, currentQty + delta));
             document.getElementById('modal-qty').textContent = currentQty;
         }
 
@@ -408,14 +424,14 @@
 
             document.getElementById('cart-items-list').innerHTML = state.cart.map((item, idx) => `
                 <div class="py-3 flex gap-3 items-start">
-                    <img src="${item.img}" class="w-14 h-14 rounded-lg object-cover bg-gray-100 shrink-0">
+                    <img src="${escapeHTML(item.img)}" class="w-14 h-14 rounded-lg object-cover bg-gray-100 shrink-0">
                     <div class="flex-1 min-w-0">
                         <div class="flex justify-between">
-                            <p class="font-medium text-sm text-gray-900">${item.name}</p>
+                            <p class="font-medium text-sm text-gray-900">${escapeHTML(item.name)}</p>
                             <p class="font-semibold text-sm">฿${(item.quantity * item.unitPrice).toFixed(2)}</p>
                         </div>
-                        ${item.choiceNames.length ? `<p class="text-xs text-gray-500 mt-0.5">${item.choiceNames.join(' • ')}</p>` : ''}
-                        ${item.specialNote ? `<p class="text-xs text-orange-600 mt-0.5">เพิ่มเติม: ${item.specialNote}</p>` : ''}
+                        ${item.choiceNames.length ? `<p class="text-xs text-gray-500 mt-0.5">${item.choiceNames.map(escapeHTML).join(' • ')}</p>` : ''}
+                        ${item.specialNote ? `<p class="text-xs text-orange-600 mt-0.5">เพิ่มเติม: ${escapeHTML(item.specialNote)}</p>` : ''}
                         <div class="flex justify-between items-center mt-2">
                             <span class="text-xs font-semibold text-gray-700">x ${item.quantity}</span>
                             <button onclick="removeCart(${idx})" class="text-xs text-red-500">ลบรายการ</button>
@@ -435,28 +451,49 @@
             const btn = document.getElementById('btn-submit-order');
             btn.disabled = true; btn.textContent = 'กำลังส่งออเดอร์...';
             try {
-                await fetch('/api/customer/orders', {
+                // ส่งเฉพาะ itemId, quantity, choiceIds, specialNote (ราคาคำนวณใหม่ฝั่ง Server)
+                const payloadItems = state.cart.map(item => ({
+                    itemId: item.itemId,
+                    quantity: item.quantity,
+                    choiceIds: item.choiceIds,
+                    specialNote: item.specialNote
+                }));
+
+                const res = await fetch('/api/customer/orders', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ token, items: state.cart })
+                    body: JSON.stringify({ token, items: payloadItems })
                 });
+                const data = await res.json();
+                if (!res.ok) {
+                    alert(data.error || 'ไม่สามารถสั่งอาหารได้');
+                    return;
+                }
+
                 state.cart = [];
                 updateCartUI();
                 closeModal('cart-modal');
                 await loadData();
                 openModal('history-modal');
                 showToast('ส่งออเดอร์เข้าครัวเรียบร้อยแล้ว!');
+            } catch (err) {
+                alert('เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์');
             } finally {
                 btn.disabled = false; btn.textContent = 'ยืนยันสั่งอาหารเข้าครัว';
             }
         }
 
         async function callStaff(reqType) {
-            await fetch('/api/customer/service-request', {
+            const res = await fetch('/api/customer/service-request', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ token, reqType })
             });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(data.error || 'ไม่สามารถส่งคำขอได้');
+                return;
+            }
             closeModal('service-modal');
             showToast(`แจ้งพนักงานเรื่อง "${reqType}" แล้ว`);
         }
@@ -469,7 +506,7 @@
         function renderHistory() {
             const list = document.getElementById('history-list');
             let grandTotal = 0, totalItems = 0;
-            const statusMap = { PENDING: 'รอรับออเดอร์', COOKING: 'กำลังปรุง', SERVED: 'เสิร์ฟแล้ว' };
+            const statusMap = { PENDING: 'รอรับออเดอร์', COOKING: 'กำลังปรุง', SERVED: 'เสิร์ฟแล้ว', CANCELLED: 'ยกเลิกแล้ว' };
 
             if (state.orders.length > 0) document.getElementById('order-dot').classList.remove('hidden');
             const now = new Date();
@@ -478,8 +515,10 @@
             const allItems = [];
             state.orders.forEach(ord => {
                 ord.items.forEach(it => {
-                    grandTotal += it.QUANTITY * Number(it.UNITPRICE);
-                    totalItems += it.QUANTITY;
+                    if (ord.ORDERSTATUS !== 'CANCELLED') {
+                        grandTotal += it.QUANTITY * Number(it.UNITPRICE);
+                        totalItems += it.QUANTITY;
+                    }
                     allItems.push({ ...it, status: ord.ORDERSTATUS });
                 });
             });
@@ -487,21 +526,21 @@
             list.innerHTML = allItems.map(it => {
                 const imgSrc = foodImages[it.ITEMID] || defaultFoodImg;
                 return `
-                    <div class="py-3.5 flex gap-3 items-start">
+                    <div class="py-3.5 flex gap-3 items-start ${it.status === 'CANCELLED' ? 'opacity-50' : ''}">
                         <img src="${imgSrc}" class="w-16 h-16 rounded-xl object-cover bg-gray-100 shrink-0">
                         <div class="flex-1 min-w-0">
                             <div class="flex justify-between items-start">
-                                <h4 class="font-semibold text-sm text-gray-900">${it.ITEMNAME}</h4>
+                                <h4 class="font-semibold text-sm text-gray-900">${escapeHTML(it.ITEMNAME)}</h4>
                                 <span class="font-semibold text-sm text-gray-900">฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
                             </div>
                             <div class="text-xs text-gray-500 mt-1 space-y-0.5">
-                                ${it.options.map(o => `<p>• ${o.CHOICENAME}</p>`).join('')}
-                                ${it.SPECIALNOTE ? `<p class="text-gray-600">เพิ่มเติม : ${it.SPECIALNOTE}</p>` : ''}
+                                ${it.options.map(o => `<p>• ${escapeHTML(o.CHOICENAME)}</p>`).join('')}
+                                ${it.SPECIALNOTE ? `<p class="text-gray-600">เพิ่มเติม : ${escapeHTML(it.SPECIALNOTE)}</p>` : ''}
                             </div>
                             <div class="flex justify-between items-center mt-2">
                                 <span class="text-xs font-bold text-gray-800">x ${it.QUANTITY}</span>
                                 <span class="text-[11px] px-2 py-0.5 rounded-full ${it.status === 'SERVED' ? 'bg-emerald-50 text-emerald-600' : 'bg-orange-50 text-orange-600'}">
-                                    ${statusMap[it.status] || it.status}
+                                    ${statusMap[it.status] || escapeHTML(it.status)}
                                 </span>
                             </div>
                         </div>
