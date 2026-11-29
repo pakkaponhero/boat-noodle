@@ -34,13 +34,13 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 const apiLimiter = rateLimit({
     windowMs: 1 * 60 * 1000, // 1 นาที
-    max: 60, // จำกัด 60 request ต่อนาทีต่อ IP
+    max: 100, // จำกัด 100 request ต่อนาทีต่อ IP
     message: { error: 'ส่งคำขอถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' }
 });
 
 const orderLimiter = rateLimit({
     windowMs: 1 * 60 * 1000,
-    max: 15, // จำกัดการสั่งอาหาร/เรียกพนักงาน 15 ครั้งต่อนาที
+    max: 20, // จำกัดการสั่งอาหาร/เรียกพนักงาน 20 ครั้งต่อนาที
     message: { error: 'ทำรายการเร็วเกินไป กรุณารอสักครู่' }
 });
 
@@ -57,6 +57,9 @@ const pool = mysql.createPool({
     waitForConnections: true,
     connectionLimit: 10
 });
+
+// เก็บตะกร้าร่วมกันของแต่ละ Session เพื่อให้เพื่อนร่วมโต๊ะแชร์ตะกร้ากันได้แบบเรียลไทม์
+const sharedCarts = new Map();
 
 // 3. Socket.io Room Isolation (แยกห้องพนักงานกับห้องลูกค้าแต่ละโต๊ะ)
 io.on('connection', (socket) => {
@@ -149,12 +152,16 @@ app.get('/api/customer/init/:token', async (req, res) => {
         const [menuItems] = await pool.query('SELECT * FROM MENU_ITEM');
         const [optionGroups] = await pool.query('SELECT * FROM OPTION_GROUP');
         const [optionChoices] = await pool.query('SELECT * FROM OPTION_CHOICE');
+        const [guests] = await pool.query('SELECT * FROM SESSION_GUEST WHERE SESSIONID = ?', [session.SESSIONID]);
 
         const [orders] = await pool.query('SELECT * FROM ORDERS WHERE SESSIONID = ? ORDER BY ORDERTIME DESC', [session.SESSIONID]);
         for (let ord of orders) {
             const [items] = await pool.query(
-                `SELECT oi.*, mi.ITEMNAME FROM ORDER_ITEM oi 
-                 JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID WHERE oi.ORDERID = ?`,
+                `SELECT oi.*, mi.ITEMNAME, sg.GUESTNAME 
+                 FROM ORDER_ITEM oi 
+                 JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID 
+                 LEFT JOIN SESSION_GUEST sg ON oi.GUESTID = sg.GUESTID
+                 WHERE oi.ORDERID = ?`,
                 [ord.ORDERID]
             );
             for (let item of items) {
@@ -167,15 +174,78 @@ app.get('/api/customer/init/:token', async (req, res) => {
             }
             ord.items = items;
         }
-        res.json({ session, categories, menuItems, optionGroups, optionChoices, orders });
+
+        const cart = sharedCarts.get(req.params.token) || [];
+        res.json({ session, categories, menuItems, optionGroups, optionChoices, guests, orders, cart });
     } catch (err) {
         res.status(500).json({ error: 'ไม่สามารถโหลดข้อมูลเมนูได้' });
     }
 });
 
-// สั่งอาหาร (คำนวณราคาใหม่ทั้งหมดจาก DB ฝั่ง Server + เช็ค ISAVAILABLE)
+// ลงทะเบียนชื่อผู้สั่ง (SESSION_GUEST)
+app.post('/api/customer/guest', async (req, res) => {
+    const { token, guestName } = req.body;
+    const cleanName = typeof guestName === 'string' ? guestName.trim().slice(0, 30) : '';
+    if (!cleanName) return res.status(400).json({ error: 'กรุณากรอกชื่อเล่นของคุณ' });
+
+    try {
+        const session = await getValidSession(pool, token);
+        if (!session) return res.status(404).json({ error: 'ไม่พบรอบโต๊ะ' });
+
+        const [result] = await pool.query(
+            'INSERT INTO SESSION_GUEST (SESSIONID, GUESTNAME) VALUES (?, ?)',
+            [session.SESSIONID, cleanName]
+        );
+        const guest = { GUESTID: result.insertId, SESSIONID: session.SESSIONID, GUESTNAME: cleanName };
+        io.to(`table_${token}`).emit('guest_joined', guest);
+        res.json({ success: true, guest });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถบันทึกชื่อผู้สั่งได้' });
+    }
+});
+
+// เพิ่มรายการลงตะกร้าร่วมกันทั้งโต๊ะ (Shared Cart)
+app.post('/api/customer/cart/add', async (req, res) => {
+    const { token, item } = req.body;
+    const session = await getValidSession(pool, token);
+    if (!session) return res.status(404).json({ error: 'ไม่พบรอบโต๊ะ' });
+
+    const cart = sharedCarts.get(token) || [];
+    cart.push({
+        cartItemId: crypto.randomBytes(6).toString('hex'),
+        itemId: parseInt(item.itemId, 10),
+        name: String(item.name || '').slice(0, 100),
+        img: String(item.img || ''),
+        quantity: Math.max(1, Math.min(50, parseInt(item.quantity, 10) || 1)),
+        unitPrice: Number(item.unitPrice) || 0,
+        choiceIds: Array.isArray(item.choiceIds) ? item.choiceIds : [],
+        choiceNames: Array.isArray(item.choiceNames) ? item.choiceNames : [],
+        specialNote: String(item.specialNote || '').slice(0, 150),
+        guestId: item.guestId ? parseInt(item.guestId, 10) : null,
+        guestName: String(item.guestName || 'ไม่ระบุชื่อ').slice(0, 30)
+    });
+    sharedCarts.set(token, cart);
+
+    io.to(`table_${token}`).emit('cart_updated', cart);
+    res.json({ success: true, cart });
+});
+
+// ลบรายการออกจากตะกร้าร่วมกันทั้งโต๊ะ
+app.post('/api/customer/cart/remove', async (req, res) => {
+    const { token, cartItemId } = req.body;
+    const cart = sharedCarts.get(token) || [];
+    const updated = cart.filter(i => i.cartItemId !== cartItemId);
+    sharedCarts.set(token, updated);
+
+    io.to(`table_${token}`).emit('cart_updated', updated);
+    res.json({ success: true, cart: updated });
+});
+
+// สั่งอาหาร (คำนวณราคาใหม่ทั้งหมดจาก DB ฝั่ง Server + เช็ค ISAVAILABLE + บันทึก GUESTID)
 app.post('/api/customer/orders', orderLimiter, async (req, res) => {
-    const { token, items } = req.body;
+    const { token } = req.body;
+    const items = sharedCarts.get(token) || req.body.items || [];
+
     if (!Array.isArray(items) || items.length === 0 || items.length > 30) {
         return res.status(400).json({ error: 'รายการอาหารไม่ถูกต้อง' });
     }
@@ -219,11 +289,21 @@ app.post('/api/customer/orders', orderLimiter, async (req, res) => {
                 }
             }
 
+            // ตรวจสอบ GUESTID ว่ามีอยู่ใน Session นี้จริง
+            let validGuestId = null;
+            if (item.guestId) {
+                const [gRows] = await conn.query(
+                    'SELECT GUESTID FROM SESSION_GUEST WHERE GUESTID = ? AND SESSIONID = ?',
+                    [parseInt(item.guestId, 10), session.SESSIONID]
+                );
+                if (gRows.length > 0) validGuestId = gRows[0].GUESTID;
+            }
+
             const cleanNote = typeof item.specialNote === 'string' ? item.specialNote.trim().slice(0, 150) : '';
 
             const [itemResult] = await conn.query(
-                'INSERT INTO ORDER_ITEM (ORDERID, ITEMID, QUANTITY, UNITPRICE, SPECIALNOTE) VALUES (?, ?, ?, ?, ?)',
-                [orderId, itemId, qty, calculatedUnitPrice, cleanNote]
+                'INSERT INTO ORDER_ITEM (ORDERID, ITEMID, GUESTID, QUANTITY, UNITPRICE, SPECIALNOTE) VALUES (?, ?, ?, ?, ?, ?)',
+                [orderId, itemId, validGuestId, qty, calculatedUnitPrice, cleanNote]
             );
 
             for (const choiceId of validChoiceIds) {
@@ -232,6 +312,9 @@ app.post('/api/customer/orders', orderLimiter, async (req, res) => {
         }
 
         await conn.commit();
+
+        sharedCarts.delete(token);
+        io.to(`table_${token}`).emit('cart_updated', []);
         io.to('staff_room').emit('staff_update', { type: 'NEW_ORDER', orderId });
         io.to(`table_${token}`).emit('order_status_changed', { orderId, status: 'PENDING' });
         res.json({ success: true, orderId });
@@ -282,11 +365,9 @@ app.post('/api/staff/login', async (req, res) => {
         const user = rows[0];
         let isMatch = false;
 
-        // ตรวจสอบว่าใน DB เป็น bcrypt hash หรือยัง (ขึ้นต้นด้วย $2a$ หรือ $2b$)
         if (user.PASSWORD.startsWith('$2a$') || user.PASSWORD.startsWith('$2b$')) {
             isMatch = await bcrypt.compare(password, user.PASSWORD);
         } else {
-            // หากยังเป็น Plaintext เดิม ให้เทียบตรงและอัปเกรดเป็น bcrypt hash ใน DB อัตโนมัติ
             if (password === user.PASSWORD) {
                 isMatch = true;
                 const hashed = await bcrypt.hash(password, 10);
@@ -336,7 +417,7 @@ app.get('/api/staff/dashboard', verifyStaff(), async (req, res) => {
                 const [sumRes] = await pool.query(`
                     SELECT COALESCE(SUM(oi.QUANTITY * oi.UNITPRICE), 0) AS totalAmount
                     FROM ORDERS o JOIN ORDER_ITEM oi ON o.ORDERID = oi.ORDERID
-                    WHERE o.SESSIONID = ?
+                    WHERE o.SESSIONID = ? AND o.ORDERSTATUS != 'CANCELLED'
                 `, [t.SESSIONID]);
                 t.totalAmount = Number(sumRes[0].totalAmount);
             } else {
@@ -356,8 +437,11 @@ app.get('/api/staff/dashboard', verifyStaff(), async (req, res) => {
 
         for (let ord of orders) {
             const [items] = await pool.query(`
-                SELECT oi.*, mi.ITEMNAME FROM ORDER_ITEM oi
-                JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID WHERE oi.ORDERID = ?
+                SELECT oi.*, mi.ITEMNAME, sg.GUESTNAME 
+                FROM ORDER_ITEM oi
+                JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID 
+                LEFT JOIN SESSION_GUEST sg ON oi.GUESTID = sg.GUESTID
+                WHERE oi.ORDERID = ?
             `, [ord.ORDERID]);
             for (let item of items) {
                 const [opts] = await pool.query(`
@@ -383,7 +467,7 @@ app.get('/api/staff/dashboard', verifyStaff(), async (req, res) => {
     }
 });
 
-// สร้าง QR Code ประจำโต๊ะแบบ Internal Data URL (ไม่ต้องส่ง Token ออกไปยังเว็บภายนอก)
+// สร้าง QR Code ประจำโต๊ะแบบ Internal Data URL
 app.get('/api/staff/tables/:tableId/qr', verifyStaff(), async (req, res) => {
     const tableId = parseInt(req.params.tableId, 10);
     if (isNaN(tableId)) return res.status(400).json({ error: 'รหัสโต๊ะไม่ถูกต้อง' });
@@ -433,14 +517,18 @@ app.post('/api/staff/tables/:tableId/open', verifyStaff(['Admin', 'Manager', 'Ca
     }
 });
 
-// เปลี่ยนสถานะออเดอร์ (ดึง empId จาก JWT Token โดยตรง ป้องกันการปลอมแปลง)
-app.patch('/api/staff/orders/:orderId/status', verifyStaff(), async (req, res) => {
+// เปลี่ยนสถานะออเดอร์ (แยกสิทธิ์ตาม Role + ดึง empId จาก JWT Token โดยตรง)
+app.patch('/api/staff/orders/:orderId/status', verifyStaff(['Admin', 'Manager', 'Chef', 'Waiter']), async (req, res) => {
     const orderId = parseInt(req.params.orderId, 10);
     const { status } = req.body;
     const allowedStatuses = ['COOKING', 'SERVED', 'CANCELLED'];
 
     if (isNaN(orderId) || !allowedStatuses.includes(status)) {
         return res.status(400).json({ error: 'สถานะออเดอร์ไม่ถูกต้อง' });
+    }
+
+    if (req.staff.role === 'Chef' && status === 'CANCELLED') {
+        return res.status(403).json({ error: 'ตำแหน่ง Chef ไม่สามารถยกเลิกออเดอร์ได้' });
     }
 
     try {
@@ -462,7 +550,7 @@ app.patch('/api/staff/orders/:orderId/status', verifyStaff(), async (req, res) =
     }
 });
 
-app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(), async (req, res) => {
+app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(['Admin', 'Manager', 'Waiter', 'Cashier']), async (req, res) => {
     const reqId = parseInt(req.params.reqId, 10);
     if (isNaN(reqId)) return res.status(400).json({ error: 'รหัสคำขอไม่ถูกต้อง' });
 
@@ -488,7 +576,6 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(['Admin', 'Manager',
     try {
         await conn.beginTransaction();
 
-        // ล็อกแถว Session เพื่อป้องกันการกดเช็คบิลซ้ำพร้อมกัน
         const [sessions] = await conn.query(
             'SELECT SESSIONID, SESSION_TOKEN FROM TABLE_SESSION WHERE TABLEID = ? AND ISACTIVE = 1 FOR UPDATE',
             [tableId]
@@ -496,7 +583,6 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(['Admin', 'Manager',
         if (sessions.length === 0) throw new Error('โต๊ะนี้ถูกปิดบิลไปแล้ว');
         const session = sessions[0];
 
-        // ตรวจสอบว่ายังมีออเดอร์ที่ยังทำไม่เสร็จ/ยังไม่เสิร์ฟค้างอยู่หรือไม่
         const [unserved] = await conn.query(
             `SELECT COUNT(*) AS cnt FROM ORDERS WHERE SESSIONID = ? AND ORDERSTATUS IN ('PENDING', 'COOKING')`,
             [session.SESSIONID]
@@ -505,7 +591,6 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(['Admin', 'Manager',
             throw new Error(`ยังมีออเดอร์ค้างในครัว ${unserved[0].cnt} รายการ กรุณาเสิร์ฟให้ครบก่อนเช็คบิล`);
         }
 
-        // คำนวณยอดเงินรวมจากฐานข้อมูลจริง 100%
         const [sumRes] = await conn.query(
             `SELECT COALESCE(SUM(oi.QUANTITY * oi.UNITPRICE), 0) AS serverTotal
              FROM ORDERS o 
@@ -523,6 +608,7 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(['Admin', 'Manager',
         await conn.query('UPDATE DINING_TABLE SET STATUS = "AVAILABLE" WHERE TABLEID = ?', [tableId]);
 
         await conn.commit();
+        sharedCarts.delete(session.SESSION_TOKEN);
         io.to(`table_${session.SESSION_TOKEN}`).emit('session_closed', { sessionId: session.SESSIONID });
         io.to('staff_room').emit('staff_update', { type: 'TABLE_CLOSED' });
         res.json({ success: true, totalAmount: serverTotal });
@@ -547,10 +633,11 @@ app.get('/api/staff/history', verifyStaff(['Admin', 'Manager', 'Cashier']), asyn
 
         for (let pay of payments) {
             const [items] = await pool.query(`
-                SELECT oi.QUANTITY, oi.UNITPRICE, oi.SPECIALNOTE, mi.ITEMNAME
+                SELECT oi.QUANTITY, oi.UNITPRICE, oi.SPECIALNOTE, mi.ITEMNAME, sg.GUESTNAME
                 FROM ORDERS o
                 JOIN ORDER_ITEM oi ON o.ORDERID = oi.ORDERID
                 JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID
+                LEFT JOIN SESSION_GUEST sg ON oi.GUESTID = sg.GUESTID
                 WHERE o.SESSIONID = ? AND o.ORDERSTATUS != 'CANCELLED'
             `, [pay.SESSIONID]);
             pay.items = items;
