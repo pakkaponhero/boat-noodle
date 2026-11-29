@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบพนักงาน & ห้องครัว - Smart Boat Noodle</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>body { font-family: 'Prompt', sans-serif; }</style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+    <nav class="bg-gray-900 text-white px-6 py-4 flex justify-between items-center">
+        <h1 class="text-lg font-bold">🍜 Smart Boat Noodle — ระบบพนักงาน & ห้องครัว</h1>
+        <span class="text-sm text-green-400">● เชื่อมต่อ Real-time</span>
+    </nav>
+
+    <div class="max-w-7xl mx-auto p-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <!-- 1. จัดการโต๊ะ & QR Code -->
+        <div class="bg-white rounded-2xl shadow-sm p-5">
+            <h2 class="text-lg font-bold mb-4">1. สถานะโต๊ะ & QR Code</h2>
+            <div id="tables-grid" class="grid grid-cols-2 gap-3"></div>
+        </div>
+
+        <!-- 2. หน้าจอรับออเดอร์เข้าครัว -->
+        <div class="bg-white rounded-2xl shadow-sm p-5">
+            <h2 class="text-lg font-bold mb-4">2. ออเดอร์เข้าครัว (ORDERS)</h2>
+            <div id="orders-list" class="space-y-4"></div>
+        </div>
+
+        <!-- 3. การเรียกพนักงาน -->
+        <div class="bg-white rounded-2xl shadow-sm p-5">
+            <h2 class="text-lg font-bold mb-4">3. แจ้งเตือนเรียกพนักงาน</h2>
+            <div id="requests-list" class="space-y-3"></div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+
+        async function loadDashboard() {
+            const res = await fetch('/api/staff/dashboard');
+            const { tables, orders, requests } = await res.json();
+
+            // Render Tables
+            document.getElementById('tables-grid').innerHTML = tables.map(t => {
+                const isOpen = t.STATUS === 'OCCUPIED';
+                return `
+                    <div class="border rounded-xl p-3.5 ${isOpen ? 'border-orange-400 bg-orange-50' : 'border-gray-200'}">
+                        <div class="flex justify-between items-center mb-1">
+                            <span class="font-bold">${t.TABLENO}</span>
+                            <span class="text-xs px-2 py-0.5 rounded-full ${isOpen ? 'bg-orange-600 text-white' : 'bg-gray-200 text-gray-600'}">
+                                ${isOpen ? 'เปิดอยู่' : 'ว่าง'}
+                            </span>
+                        </div>
+                        ${isOpen ? `
+                            <p class="text-sm font-semibold text-gray-800 my-2">ยอดรวม: ฿${t.totalAmount.toFixed(2)}</p>
+                            <div class="flex flex-col gap-1.5 mt-2">
+                                <a href="/api/tables/${t.TABLEID}/qr" target="_blank" class="text-center text-xs bg-white border border-gray-300 py-1.5 rounded-lg hover:bg-gray-50">📱 ดู QR Code โต๊ะนี้</a>
+                                <button onclick="checkoutTable(${t.TABLEID}, ${t.SESSIONID}, ${t.totalAmount})" class="text-xs bg-green-600 text-white py-1.5 rounded-lg font-medium">💰 เช็คบิล / ปิดโต๊ะ</button>
+                            </div>
+                        ` : `
+                            <button onclick="openTable(${t.TABLEID})" class="w-full mt-4 text-xs bg-gray-900 text-white py-2 rounded-lg font-medium">เปิดโต๊ะรับลูกค้า</button>
+                        `}
+                    </div>
+                `;
+            }).join('');
+
+            // Render Orders
+            document.getElementById('orders-list').innerHTML = orders.map(ord => `
+                <div class="border rounded-xl p-4 ${ord.ORDERSTATUS === 'PENDING' ? 'border-red-400 bg-red-50' : 'border-gray-200'}">
+                    <div class="flex justify-between items-center mb-2">
+                        <span class="font-bold text-base">${ord.TABLENO} (บิล #${ord.ORDERID})</span>
+                        <span class="text-xs font-bold px-2 py-1 rounded bg-white border">${ord.ORDERSTATUS}</span>
+                    </div>
+                    <div class="space-y-1.5 text-sm mb-3">
+                        ${ord.items.map(it => `
+                            <div class="border-b border-dashed pb-1">
+                                <p class="font-semibold">${it.ITEMNAME} x${it.QUANTITY}</p>
+                                <p class="text-xs text-gray-600">${it.options.join(', ')} ${it.SPECIALNOTE ? '⚠️ '+it.SPECIALNOTE : ''}</p>
+                            </div>
+                        `).join('')}
+                    </div>
+                    <div class="flex gap-2">
+                        ${ord.ORDERSTATUS === 'PENDING' ? `<button onclick="updateOrder(${ord.ORDERID}, 'COOKING')" class="flex-1 bg-orange-600 text-white text-xs py-2 rounded-lg font-semibold">รับออเดอร์ / กำลังทำ</button>` : ''}
+                        ${ord.ORDERSTATUS === 'COOKING' ? `<button onclick="updateOrder(${ord.ORDERID}, 'SERVED')" class="flex-1 bg-green-600 text-white text-xs py-2 rounded-lg font-semibold">เสิร์ฟแล้ว</button>` : ''}
+                    </div>
+                </div>
+            `).join('') || '<p class="text-gray-400 text-sm text-center py-6">ไม่มีออเดอร์ค้างในครัว</p>';
+
+            // Render Service Requests
+            document.getElementById('requests-list').innerHTML = requests.map(r => `
+                <div class="border border-yellow-400 bg-yellow-50 rounded-xl p-3 flex justify-between items-center">
+                    <div>
+                        <p class="font-bold text-sm">${r.TABLENO}</p>
+                        <p class="text-sm text-gray-700">ต้องการ: <span class="font-semibold">${r.REQTYPE}</span></p>
+                    </div>
+                    <button onclick="doneRequest(${r.REQID})" class="bg-gray-900 text-white text-xs px-3 py-2 rounded-lg">รับทราบ</button>
+                </div>
+            `).join('') || '<p class="text-gray-400 text-sm text-center py-6">ไม่มีการเรียกพนักงาน</p>';
+        }
+
+        async function openTable(tableId) {
+            await fetch(`/api/staff/tables/${tableId}/open`, { method: 'POST' });
+            loadDashboard();
+        }
+
+        async function updateOrder(orderId, status) {
+            await fetch(`/api/staff/orders/${orderId}/status`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status })
+            });
+            loadDashboard();
+        }
+
+        async function doneRequest(reqId) {
+            await fetch(`/api/staff/service-requests/${reqId}/done`, { method: 'PATCH' });
+            loadDashboard();
+        }
+
+        async function checkoutTable(tableId, sessionId, totalAmount) {
+            if (!confirm(`ยืนยันรับชำระเงิน โต๊ะ ${tableId} ยอดรวม ฿${totalAmount.toFixed(2)} และปิดโต๊ะ?`)) return;
+            await fetch(`/api/staff/tables/${tableId}/checkout`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId, totalAmount, payMethod: 'QR PromptPay / Cash' })
+            });
+            loadDashboard();
+        }
+
+        socket.on('staff_update', loadDashboard);
+        loadDashboard();
+    </script>
+</body>
+</html>

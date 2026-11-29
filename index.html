@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>สั่งอาหารผ่านมือถือ - ก๋วยเตี๋ยวเรือ</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Prompt', sans-serif; background-color: #f3f4f6; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body class="max-w-md mx-auto bg-white min-h-screen shadow-sm relative pb-24">
+    <!-- Header -->
+    <header class="sticky top-0 z-30 bg-white border-b border-gray-100">
+        <div class="flex items-center justify-between px-4 py-3">
+            <div class="flex items-center gap-2 bg-gray-100 px-3 py-1.5 rounded-full">
+                <span class="w-2.5 h-2.5 rounded-full bg-green-500"></span>
+                <span id="table-badge" class="text-sm font-semibold text-gray-800">กำลังโหลด...</span>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="openModal('service-modal')" class="p-2.5 rounded-full bg-gray-50 hover:bg-orange-50 text-gray-700 border border-gray-200" title="เรียกพนักงาน">
+                    🔔
+                </button>
+                <button onclick="openModal('history-modal')" class="p-2.5 rounded-full bg-gray-50 hover:bg-orange-50 text-gray-700 border border-gray-200 relative" title="รายการที่สั่ง">
+                    🧾
+                    <span id="order-dot" class="hidden absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-orange-500 rounded-full"></span>
+                </button>
+            </div>
+        </div>
+        <!-- Category Tabs -->
+        <div id="category-tabs" class="flex items-center gap-4 px-4 overflow-x-auto no-scrollbar border-t border-gray-50 text-sm"></div>
+    </header>
+
+    <!-- Menu List -->
+    <main id="menu-container" class="p-4 space-y-6"></main>
+
+    <!-- Floating Cart Button -->
+    <div id="cart-bar" class="hidden fixed bottom-4 left-0 right-0 max-w-md mx-auto px-4 z-30">
+        <button onclick="openModal('cart-modal')" class="w-full bg-orange-600 text-white py-3.5 px-5 rounded-xl shadow-lg flex items-center justify-between font-medium">
+            <span id="cart-count" class="bg-orange-700 px-2.5 py-0.5 rounded-lg text-sm">0</span>
+            <span>ดูตะกร้าและสั่งอาหาร</span>
+            <span id="cart-total">฿0.00</span>
+        </button>
+    </div>
+
+    <!-- Modal: ปรับแต่งชาม -->
+    <div id="item-modal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
+        <div class="bg-white w-full max-w-md rounded-t-2xl p-5 max-h-[85vh] overflow-y-auto">
+            <div class="flex justify-between items-start mb-3">
+                <div>
+                    <h3 id="modal-item-name" class="text-lg font-bold text-gray-900"></h3>
+                    <p id="modal-item-price" class="text-orange-600 font-semibold"></p>
+                </div>
+                <button onclick="closeModal('item-modal')" class="text-gray-400 text-2xl leading-none">&times;</button>
+            </div>
+            <div id="modal-options" class="space-y-4 my-4"></div>
+            <div class="mb-4">
+                <label class="block text-sm font-medium text-gray-700 mb-1">เพิ่มเติม (Special Note)</label>
+                <input id="modal-note" type="text" placeholder="เช่น ไม่ใส่ผัก, ไม่ใส่ลูกชิ้น, เผ็ดน้อย" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm">
+            </div>
+            <div class="flex items-center justify-between gap-4 pt-3 border-t">
+                <div class="flex items-center gap-3 border rounded-lg px-3 py-1.5">
+                    <button onclick="changeQty(-1)" class="text-lg font-bold px-2">-</button>
+                    <span id="modal-qty" class="font-semibold">1</span>
+                    <button onclick="changeQty(1)" class="text-lg font-bold px-2">+</button>
+                </div>
+                <button onclick="addToCart()" class="flex-1 bg-orange-600 text-white py-3 rounded-xl font-semibold">เพิ่มลงตะกร้า</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: เรียกพนักงาน -->
+    <div id="service-modal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
+        <div class="bg-white w-full max-w-md rounded-t-2xl p-6 text-center">
+            <div class="flex justify-between items-center mb-2">
+                <h3 class="text-lg font-bold">เรียกพนักงาน</h3>
+                <button onclick="closeModal('service-modal')" class="text-gray-400 text-2xl">&times;</button>
+            </div>
+            <p class="text-sm text-gray-500 mb-5">ต้องการให้พนักงานช่วยเหลือทางด้านใด?</p>
+            <div class="grid grid-cols-2 gap-3">
+                <button onclick="callStaff('ขออุปกรณ์')" class="p-4 border rounded-2xl hover:bg-orange-50 flex flex-col items-center gap-2">
+                    <span class="text-3xl">🥄</span><span class="text-sm font-medium">ขออุปกรณ์</span>
+                </button>
+                <button onclick="callStaff('ขอเครื่องปรุง')" class="p-4 border rounded-2xl hover:bg-orange-50 flex flex-col items-center gap-2">
+                    <span class="text-3xl">🌶️</span><span class="text-sm font-medium">ขอเครื่องปรุง</span>
+                </button>
+                <button onclick="callStaff('เติมเครื่องดื่ม')" class="p-4 border rounded-2xl hover:bg-orange-50 flex flex-col items-center gap-2">
+                    <span class="text-3xl">🥤</span><span class="text-sm font-medium">เติมเครื่องดื่ม</span>
+                </button>
+                <button onclick="callStaff('อื่นๆ')" class="p-4 border rounded-2xl hover:bg-orange-50 flex flex-col items-center gap-2">
+                    <span class="text-3xl">🙋‍♂️</span><span class="text-sm font-medium">อื่นๆ</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: ตะกร้าสินค้า -->
+    <div id="cart-modal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
+        <div class="bg-white w-full max-w-md rounded-t-2xl p-5 max-h-[85vh] flex flex-col">
+            <div class="flex justify-between items-center pb-3 border-b">
+                <h3 class="text-lg font-bold">ตะกร้าอาหารของคุณ</h3>
+                <button onclick="closeModal('cart-modal')" class="text-gray-400 text-2xl">&times;</button>
+            </div>
+            <div id="cart-items-list" class="flex-1 overflow-y-auto py-3 space-y-3"></div>
+            <button onclick="submitOrder()" class="w-full bg-orange-600 text-white py-3.5 rounded-xl font-bold mt-3">ยืนยันส่งออเดอร์เข้าครัว</button>
+        </div>
+    </div>
+
+    <!-- Modal: รายการที่สั่งและบิล -->
+    <div id="history-modal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
+        <div class="bg-white w-full max-w-md rounded-t-2xl p-5 max-h-[85vh] flex flex-col">
+            <div class="flex justify-between items-center pb-3 border-b">
+                <h3 class="text-lg font-bold">รายการที่สั่งไปแล้ว</h3>
+                <button onclick="closeModal('history-modal')" class="text-gray-400 text-2xl">&times;</button>
+            </div>
+            <div id="history-list" class="flex-1 overflow-y-auto py-3 space-y-4"></div>
+            <div class="border-t pt-3 flex justify-between items-center font-bold text-lg">
+                <span>ยอดรวมทั้งหมด</span>
+                <span id="bill-grand-total" class="text-orange-600">฿0.00</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const urlParams = new URLSearchParams(window.location.search);
+        const token = urlParams.get('token');
+        const socket = io();
+        let state = { session: null, categories: [], menuItems: [], optionGroups: [], optionChoices: [], orders: [], cart: [] };
+        let currentItem = null, currentQty = 1;
+
+        async function loadData() {
+            if (!token) {
+                document.body.innerHTML = '<div class="p-10 text-center font-sans"><h2 class="text-xl font-bold mb-2">กรุณาสแกน QR Code จากโต๊ะอาหาร</h2><p class="text-gray-500">ไม่พบรหัส Token ของโต๊ะ</p></div>';
+                return;
+            }
+            const res = await fetch(`/api/customer/init/${token}`);
+            if (!res.ok) {
+                document.body.innerHTML = '<div class="p-10 text-center font-sans"><h2 class="text-xl font-bold text-red-600 mb-2">โต๊ะนี้ปิดให้บริการแล้ว</h2><p class="text-gray-500">ขอบคุณที่ใช้บริการครับ</p></div>';
+                return;
+            }
+            const data = await res.json();
+            Object.assign(state, data);
+            document.getElementById('table-badge').textContent = `${state.session.TABLENO} | รอบ #${state.session.SESSIONID}`;
+            renderMenu();
+            renderHistory();
+        }
+
+        function renderMenu() {
+            const tabs = document.getElementById('category-tabs');
+            const container = document.getElementById('menu-container');
+            tabs.innerHTML = state.categories.map(c => `<a href="#cat-${c.CATID}" class="py-3 whitespace-nowrap font-medium text-gray-600 hover:text-orange-600">${c.CATNAME}</a>`).join('');
+            container.innerHTML = state.categories.map(c => {
+                const items = state.menuItems.filter(m => m.CATID === c.CATID);
+                return `
+                    <section id="cat-${c.CATID}">
+                        <h2 class="text-lg font-bold text-gray-800 mb-3">${c.CATNAME}</h2>
+                        <div class="divide-y divide-gray-100">
+                            ${items.map(item => `
+                                <div onclick="openItemModal(${item.ITEMID})" class="py-3 flex justify-between items-center cursor-pointer active:bg-gray-50">
+                                    <div>
+                                        <h3 class="font-medium text-gray-900">${item.ITEMNAME}</h3>
+                                        <p class="text-sm text-gray-500 mt-0.5">฿${Number(item.BASEPRICE).toFixed(2)}</p>
+                                    </div>
+                                    <button class="w-8 h-8 rounded-full bg-orange-50 text-orange-600 font-bold">+</button>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </section>
+                `;
+            }).join('');
+        }
+
+        function openItemModal(itemId) {
+            currentItem = state.menuItems.find(m => m.ITEMID === itemId);
+            currentQty = 1;
+            document.getElementById('modal-item-name').textContent = currentItem.ITEMNAME;
+            document.getElementById('modal-item-price').textContent = `฿${Number(currentItem.BASEPRICE).toFixed(2)}`;
+            document.getElementById('modal-qty').textContent = 1;
+            document.getElementById('modal-note').value = '';
+
+            const optDiv = document.getElementById('modal-options');
+            if (currentItem.CATID === 1) {
+                optDiv.innerHTML = state.optionGroups.map(g => {
+                    const choices = state.optionChoices.filter(ch => ch.GROUPID === g.GROUPID);
+                    const inputType = g.GROUPID === 3 ? 'checkbox' : 'radio';
+                    return `
+                        <div>
+                            <p class="text-sm font-semibold text-gray-700 mb-2">${g.GROUPNAME}</p>
+                            <div class="space-y-1.5">
+                                ${choices.map((ch, idx) => `
+                                    <label class="flex items-center justify-between text-sm p-2 border rounded-lg">
+                                        <span class="flex items-center gap-2">
+                                            <input type="${inputType}" name="grp-${g.GROUPID}" value="${ch.CHOICEID}" ${inputType==='radio' && idx===0 ? 'checked' : ''}>
+                                            ${ch.CHOICENAME}
+                                        </span>
+                                        <span class="text-gray-400">${ch.EXTRAPRICE > 0 ? '+฿'+ch.EXTRAPRICE : ''}</span>
+                                    </label>
+                                `).join('')}
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } else {
+                optDiv.innerHTML = '';
+            }
+            openModal('item-modal');
+        }
+
+        function changeQty(delta) {
+            currentQty = Math.max(1, currentQty + delta);
+            document.getElementById('modal-qty').textContent = currentQty;
+        }
+
+        function addToCart() {
+            const checked = Array.from(document.querySelectorAll('#modal-options input:checked')).map(el => Number(el.value));
+            let extra = 0, choiceNames = [];
+            checked.forEach(cid => {
+                const ch = state.optionChoices.find(c => c.CHOICEID === cid);
+                if (ch) { extra += Number(ch.EXTRAPRICE); choiceNames.push(ch.CHOICENAME); }
+            });
+            state.cart.push({
+                itemId: currentItem.ITEMID,
+                name: currentItem.ITEMNAME,
+                quantity: currentQty,
+                unitPrice: Number(currentItem.BASEPRICE) + extra,
+                choiceIds: checked,
+                choiceNames,
+                specialNote: document.getElementById('modal-note').value
+            });
+            closeModal('item-modal');
+            updateCartUI();
+        }
+
+        function updateCartUI() {
+            const bar = document.getElementById('cart-bar');
+            if (state.cart.length === 0) { bar.classList.add('hidden'); return; }
+            bar.classList.remove('hidden');
+            const totalQty = state.cart.reduce((s, i) => s + i.quantity, 0);
+            const totalAmt = state.cart.reduce((s, i) => s + (i.quantity * i.unitPrice), 0);
+            document.getElementById('cart-count').textContent = totalQty;
+            document.getElementById('cart-total').textContent = `฿${totalAmt.toFixed(2)}`;
+
+            document.getElementById('cart-items-list').innerHTML = state.cart.map((item, idx) => `
+                <div class="flex justify-between items-start border-b pb-2">
+                    <div>
+                        <p class="font-medium">${item.name} x${item.quantity}</p>
+                        <p class="text-xs text-gray-500">${item.choiceNames.join(', ')} ${item.specialNote ? '('+item.specialNote+')' : ''}</p>
+                    </div>
+                    <div class="text-right">
+                        <p class="font-semibold">฿${(item.quantity * item.unitPrice).toFixed(2)}</p>
+                        <button onclick="removeCart(${idx})" class="text-xs text-red-500">ลบ</button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function removeCart(idx) {
+            state.cart.splice(idx, 1);
+            updateCartUI();
+            if (state.cart.length === 0) closeModal('cart-modal');
+        }
+
+        async function submitOrder() {
+            await fetch('/api/customer/orders', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token, items: state.cart })
+            });
+            state.cart = [];
+            updateCartUI();
+            closeModal('cart-modal');
+            await loadData();
+            openModal('history-modal');
+        }
+
+        async function callStaff(reqType) {
+            await fetch('/api/customer/service-request', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token, reqType })
+            });
+            closeModal('service-modal');
+            alert(`ส่งคำขอ "${reqType}" ไปยังพนักงานเรียบร้อยแล้วครับ`);
+        }
+
+        function renderHistory() {
+            const list = document.getElementById('history-list');
+            let grandTotal = 0;
+            if (state.orders.length > 0) document.getElementById('order-dot').classList.remove('hidden');
+            list.innerHTML = state.orders.map(ord => `
+                <div class="border rounded-xl p-3 bg-gray-50">
+                    <div class="flex justify-between text-xs text-gray-500 mb-2">
+                        <span>ออเดอร์ #${ord.ORDERID}</span>
+                        <span class="font-semibold text-orange-600">${ord.ORDERSTATUS}</span>
+                    </div>
+                    ${ord.items.map(it => {
+                        grandTotal += it.QUANTITY * Number(it.UNITPRICE);
+                        return `
+                            <div class="flex justify-between text-sm py-1">
+                                <div>
+                                    <p class="font-medium">${it.ITEMNAME} x${it.QUANTITY}</p>
+                                    <p class="text-xs text-gray-500">${it.options.map(o=>o.CHOICENAME).join(', ')} ${it.SPECIALNOTE ? '['+it.SPECIALNOTE+']' : ''}</p>
+                                </div>
+                                <span>฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `).join('') || '<p class="text-center text-gray-400 py-8">ยังไม่มีรายการที่สั่ง</p>';
+            document.getElementById('bill-grand-total').textContent = `฿${grandTotal.toFixed(2)}`;
+        }
+
+        function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+        function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+        socket.on('order_status_changed', loadData);
+        socket.on('session_closed', loadData);
+        loadData();
+    </script>
+</body>
+</html>
