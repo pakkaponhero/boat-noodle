@@ -102,15 +102,14 @@ function verifyStaff(allowedRoles = []) {
     };
 }
 
-// ฟังก์ชันตรวจสอบอายุ Session ของโต๊ะ (ป้องกันสแกนจากที่บ้านข้ามวัน)
+// ฟังก์ชันตรวจสอบ Session ของโต๊ะที่ยังเปิดอยู่ (ตัดเงื่อนไข 4 ชม. ออกเพื่อเลี่ยงปัญหา Timezone)
 async function getValidSession(connOrPool, token) {
     if (!token || typeof token !== 'string') return null;
     const [sessions] = await connOrPool.query(
         `SELECT ts.*, dt.TABLENO 
          FROM TABLE_SESSION ts 
          JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID 
-         WHERE ts.SESSION_TOKEN = ? AND ts.ISACTIVE = 1 
-           AND ts.OPENED_AT >= DATE_SUB(NOW(), INTERVAL 4 HOUR)`,
+         WHERE ts.SESSION_TOKEN = ? AND ts.ISACTIVE = 1`,
         [token]
     );
     return sessions.length > 0 ? sessions[0] : null;
@@ -124,14 +123,14 @@ app.get('/scan/:tableId', async (req, res) => {
     try {
         const [sessions] = await pool.query(
             `SELECT SESSION_TOKEN FROM TABLE_SESSION 
-             WHERE TABLEID = ? AND ISACTIVE = 1 AND OPENED_AT >= DATE_SUB(NOW(), INTERVAL 4 HOUR)
+             WHERE TABLEID = ? AND ISACTIVE = 1 
              ORDER BY SESSIONID DESC LIMIT 1`,
             [tableId]
         );
         if (sessions.length === 0) {
             return res.send(`
                 <div style="font-family:sans-serif;text-align:center;padding:50px;">
-                    <h2>⚠️ โต๊ะนี้ยังไม่เปิดให้บริการ หรือรอบโต๊ะหมดอายุแล้ว</h2>
+                    <h2>⚠️ โต๊ะนี้ยังไม่เปิดให้บริการ</h2>
                     <p>กรุณาติดต่อพนักงานเพื่อเปิดโต๊ะก่อนสแกนสั่งอาหารครับ</p>
                 </div>
             `);
@@ -146,7 +145,7 @@ app.get('/scan/:tableId', async (req, res) => {
 app.get('/api/customer/init/:token', async (req, res) => {
     try {
         const session = await getValidSession(pool, req.params.token);
-        if (!session) return res.status(404).json({ error: 'ไม่พบรอบการเปิดโต๊ะ เช็คบิลไปแล้ว หรือหมดเวลาใช้งาน' });
+        if (!session) return res.status(404).json({ error: 'ไม่พบรอบการเปิดโต๊ะ หรือเช็คบิลไปแล้ว' });
 
         const [categories] = await pool.query('SELECT * FROM CATEGORY');
         const [menuItems] = await pool.query('SELECT * FROM MENU_ITEM');
@@ -254,7 +253,7 @@ app.post('/api/customer/orders', orderLimiter, async (req, res) => {
     try {
         await conn.beginTransaction();
         const session = await getValidSession(conn, token);
-        if (!session) throw new Error('โต๊ะถูกปิดไปแล้ว หรือหมดเวลาใช้งาน');
+        if (!session) throw new Error('โต๊ะถูกปิดไปแล้ว');
 
         const [orderResult] = await conn.query('INSERT INTO ORDERS (SESSIONID, ORDERSTATUS) VALUES (?, "PENDING")', [session.SESSIONID]);
         const orderId = orderResult.insertId;
@@ -335,7 +334,7 @@ app.post('/api/customer/service-request', orderLimiter, async (req, res) => {
 
     try {
         const session = await getValidSession(pool, token);
-        if (!session) return res.status(400).json({ error: 'ไม่พบรอบโต๊ะ หรือหมดเวลาใช้งาน' });
+        if (!session) return res.status(400).json({ error: 'ไม่พบรอบโต๊ะ' });
 
         await pool.query('INSERT INTO SERVICE_REQUEST (SESSIONID, REQTYPE, STATUS) VALUES (?, ?, "PENDING")', [session.SESSIONID, reqType]);
         io.to('staff_room').emit('staff_update', { type: 'SERVICE_REQUEST' });
