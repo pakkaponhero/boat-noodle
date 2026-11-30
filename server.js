@@ -20,7 +20,6 @@ app.set('trust proxy', 1);
 
 const JWT_SECRET = process.env.JWT_SECRET || 'smart-boat-noodle-secret-key-2026';
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
-const PORT = process.env.PORT || 3000;
 
 const io = new Server(server, {
     cors: { origin: ALLOWED_ORIGIN, methods: ['GET', 'POST', 'PATCH'] }
@@ -48,49 +47,24 @@ const orderLimiter = rateLimit({
 
 app.use('/api/', apiLimiter);
 
-// เชื่อมต่อฐานข้อมูล MySQL / TiDB Cloud
+// เชื่อมต่อฐานข้อมูล MySQL (รองรับทั้ง XAMPP ในเครื่องและ Cloud DB)
 const dbHost = process.env.DB_HOST || 'localhost';
 const isCloudDB = dbHost !== 'localhost' && dbHost !== '127.0.0.1';
-const useSsl = process.env.DB_SSL === 'true' || isCloudDB;
 
 const pool = mysql.createPool({
     host: dbHost,
-    port: parseInt(process.env.DB_PORT || (useSsl ? '4000' : '3306'), 10),
+    port: parseInt(process.env.DB_PORT || '3306', 10),
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_NAME || 'test',
     charset: 'utf8mb4',
-    ssl: useSsl
-        ? {
-              minVersion: 'TLSv1.2',
-              rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false'
-          }
-        : undefined,
+    ssl: isCloudDB ? { minVersion: 'TLSv1.2', rejectUnauthorized: true } : undefined,
     waitForConnections: true,
     connectionLimit: 10
 });
 
 // เก็บตะกร้าร่วมกันของแต่ละ Session เพื่อให้เพื่อนร่วมโต๊ะแชร์ตะกร้ากันได้แบบเรียลไทม์
 const sharedCarts = new Map();
-
-// ตรวจสอบและสร้างตาราง BILL_HISTORY อัตโนมัติหากยังไม่มี
-async function ensureBillHistoryTable() {
-    try {
-        await pool.query(`
-            CREATE TABLE IF NOT EXISTS BILL_HISTORY (
-                BILLID INT AUTO_INCREMENT PRIMARY KEY,
-                SESSIONID INT NOT NULL,
-                TABLENO VARCHAR(20) NOT NULL,
-                TOTALAMOUNT DECIMAL(10,2) NOT NULL,
-                PAYMETHOD VARCHAR(50) NOT NULL,
-                ITEMS_SUMMARY TEXT NULL,
-                PAIDAT TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        `);
-    } catch (err) {
-        console.warn('Could not auto-create BILL_HISTORY:', err.message);
-    }
-}
 
 // 3. Socket.io Room Isolation (แยกห้องพนักงานกับห้องลูกค้าแต่ละโต๊ะ)
 io.on('connection', (socket) => {
@@ -591,7 +565,7 @@ app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(), async (req, 
     }
 });
 
-// เช็คบิล & ปิดโต๊ะ (คำนวณยอดเงินใน Server + ป้องกันบิลซ้ำ + เช็กออเดอร์ค้าง + บันทึก PAYMENT & BILL_HISTORY)
+// เช็คบิล & ปิดโต๊ะ (คำนวณยอดเงินใน Server + ป้องกันบิลซ้ำ + เช็กออเดอร์ค้าง + คำนวณเลขใบเสร็จถัดไป)
 app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) => {
     const tableId = parseInt(req.params.tableId, 10);
     const { payMethod, forceClose } = req.body;
@@ -606,10 +580,7 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) 
         await conn.beginTransaction();
 
         const [sessions] = await conn.query(
-            `SELECT ts.SESSIONID, ts.SESSION_TOKEN, dt.TABLENO
-             FROM TABLE_SESSION ts
-             JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID
-             WHERE ts.TABLEID = ? AND ts.ISACTIVE = 1 FOR UPDATE`,
+            'SELECT SESSIONID, SESSION_TOKEN FROM TABLE_SESSION WHERE TABLEID = ? AND ISACTIVE = 1 FOR UPDATE',
             [tableId]
         );
         if (sessions.length === 0) throw new Error('โต๊ะนี้ถูกปิดบิลไปแล้ว');
@@ -623,23 +594,14 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) 
             throw new Error(`ยังมีออเดอร์ค้างในครัว ${unserved[0].cnt} รายการ กรุณาเสิร์ฟให้ครบก่อนเช็คบิล`);
         }
 
-        const [orderedRows] = await conn.query(
-            `SELECT mi.ITEMNAME, oi.QUANTITY, oi.UNITPRICE
-             FROM ORDERS o
+        const [sumRes] = await conn.query(
+            `SELECT COALESCE(SUM(oi.QUANTITY * oi.UNITPRICE), 0) AS serverTotal
+             FROM ORDERS o 
              JOIN ORDER_ITEM oi ON o.ORDERID = oi.ORDERID
-             LEFT JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID
              WHERE o.SESSIONID = ? AND o.ORDERSTATUS != 'CANCELLED'`,
             [session.SESSIONID]
         );
-
-        const serverTotal = orderedRows.reduce(
-            (sum, row) => sum + Number(row.QUANTITY || 0) * Number(row.UNITPRICE || 0),
-            0
-        );
-
-        const itemsSummary = orderedRows
-            .map(r => `${r.ITEMNAME || 'รายการ'} x${r.QUANTITY}`)
-            .join(', ');
+        const serverTotal = Number(sumRes[0].serverTotal);
 
         const [maxPay] = await conn.query('SELECT COALESCE(MAX(PAYID), 0) + 1 AS nextPayId FROM PAYMENT');
         const nextPayId = maxPay[0].nextPayId;
@@ -648,13 +610,6 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) 
             'INSERT INTO PAYMENT (PAYID, SESSIONID, TOTALAMOUNT, PAYMETHOD) VALUES (?, ?, ?, ?)',
             [nextPayId, session.SESSIONID, serverTotal, payMethod]
         );
-
-        const [billRes] = await conn.query(
-            `INSERT INTO BILL_HISTORY (SESSIONID, TABLENO, TOTALAMOUNT, PAYMETHOD, ITEMS_SUMMARY)
-             VALUES (?, ?, ?, ?, ?)`,
-            [session.SESSIONID, session.TABLENO, serverTotal, payMethod, itemsSummary || null]
-        );
-
         await conn.query('UPDATE TABLE_SESSION SET ISACTIVE = 0, CLOSED_AT = NOW() WHERE SESSIONID = ?', [session.SESSIONID]);
         await conn.query('UPDATE DINING_TABLE SET STATUS = "AVAILABLE" WHERE TABLEID = ?', [tableId]);
 
@@ -662,7 +617,7 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) 
         sharedCarts.delete(session.SESSION_TOKEN);
         io.to(`table_${session.SESSION_TOKEN}`).emit('session_closed', { sessionId: session.SESSIONID });
         io.to('staff_room').emit('staff_update', { type: 'TABLE_CLOSED' });
-        res.json({ success: true, totalAmount: serverTotal, billId: billRes.insertId });
+        res.json({ success: true, totalAmount: serverTotal });
     } catch (err) {
         await conn.rollback();
         res.status(400).json({ error: err.message });
@@ -671,7 +626,7 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) 
     }
 });
 
-// ประวัติบิลย้อนหลัง (คืนค่าทั้ง bills จาก BILL_HISTORY และ payments เดิมเพื่อความเข้ากันได้กับหน้าเว็บ)
+// ประวัติบิลย้อนหลัง
 app.get('/api/staff/history', verifyStaff(), async (req, res) => {
     try {
         const [payments] = await pool.query(`
@@ -694,19 +649,11 @@ app.get('/api/staff/history', verifyStaff(), async (req, res) => {
             pay.items = items;
         }
 
-        const [bills] = await pool.query(`
-            SELECT BILLID, SESSIONID, TABLENO, TOTALAMOUNT, PAYMETHOD, ITEMS_SUMMARY, PAIDAT
-            FROM BILL_HISTORY
-            ORDER BY PAIDAT DESC, BILLID DESC
-            LIMIT 50
-        `);
-
-        res.json({ payments, bills });
+        res.json({ payments });
     } catch (err) {
         res.status(500).json({ error: 'ไม่สามารถโหลดประวัติบิลได้' });
     }
 });
 
-ensureBillHistoryTable().then(() => {
-    server.listen(PORT, () => console.log(`Secure Server running on port ${PORT}`));
-});
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => console.log(`Secure Server running on port ${PORT}`));
