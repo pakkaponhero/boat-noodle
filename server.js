@@ -20,6 +20,7 @@ app.set('trust proxy', 1);
 
 const JWT_SECRET = process.env.JWT_SECRET || 'smart-boat-noodle-secret-key-2026';
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
+const PORT = process.env.PORT || 3000;
 
 const io = new Server(server, {
     cors: { origin: ALLOWED_ORIGIN, methods: ['GET', 'POST', 'PATCH'] }
@@ -706,7 +707,6 @@ app.get('/api/staff/history', verifyStaff(), async (req, res) => {
     }
 });
 
-const PORT = process.env.PORT || 3000;
 ensureBillHistoryTable().then(() => {
     server.listen(PORT, () => console.log(`Secure Server running on port ${PORT}`));
 });
