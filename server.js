@@ -485,7 +485,7 @@ app.get('/api/staff/tables/:tableId/qr', verifyStaff(), async (req, res) => {
     }
 });
 
-// เปิดโต๊ะ (ป้องกันการเปิดซ้ำซ้อน)
+// เปิดโต๊ะ (ป้องกันการเปิดซ้ำซ้อน + คำนวณเลขรอบโต๊ะถัดไปไม่ให้กระโดด)
 app.post('/api/staff/tables/:tableId/open', verifyStaff(), async (req, res) => {
     const tableId = parseInt(req.params.tableId, 10);
     if (isNaN(tableId)) return res.status(400).json({ error: 'รหัสโต๊ะไม่ถูกต้อง' });
@@ -498,9 +498,15 @@ app.post('/api/staff/tables/:tableId/open', verifyStaff(), async (req, res) => {
             throw new Error('โต๊ะนี้ถูกเปิดใช้งานอยู่แล้ว ไม่สามารถเปิดซ้ำได้');
         }
 
+        const [maxSess] = await conn.query('SELECT COALESCE(MAX(SESSIONID), 0) + 1 AS nextId FROM TABLE_SESSION');
+        const nextSessionId = maxSess[0].nextId;
         const token = crypto.randomBytes(16).toString('hex');
+
         await conn.query('UPDATE DINING_TABLE SET STATUS = "OCCUPIED" WHERE TABLEID = ?', [tableId]);
-        await conn.query('INSERT INTO TABLE_SESSION (TABLEID, SESSION_TOKEN, ISACTIVE) VALUES (?, ?, 1)', [tableId, token]);
+        await conn.query(
+            'INSERT INTO TABLE_SESSION (SESSIONID, TABLEID, SESSION_TOKEN, ISACTIVE) VALUES (?, ?, ?, 1)',
+            [nextSessionId, tableId, token]
+        );
         await conn.commit();
 
         io.to('staff_room').emit('staff_update', { type: 'TABLE_OPENED' });
@@ -554,7 +560,7 @@ app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(), async (req, 
     }
 });
 
-// เช็คบิล & ปิดโต๊ะ (คำนวณยอดเงินใน Server + ป้องกันบิลซ้ำ + เช็กออเดอร์ค้าง)
+// เช็คบิล & ปิดโต๊ะ (คำนวณยอดเงินใน Server + ป้องกันบิลซ้ำ + เช็กออเดอร์ค้าง + คำนวณเลขใบเสร็จถัดไป)
 app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) => {
     const tableId = parseInt(req.params.tableId, 10);
     const { payMethod, forceClose } = req.body;
@@ -592,9 +598,12 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) 
         );
         const serverTotal = Number(sumRes[0].serverTotal);
 
+        const [maxPay] = await conn.query('SELECT COALESCE(MAX(PAYID), 0) + 1 AS nextPayId FROM PAYMENT');
+        const nextPayId = maxPay[0].nextPayId;
+
         await conn.query(
-            'INSERT INTO PAYMENT (SESSIONID, TOTALAMOUNT, PAYMETHOD) VALUES (?, ?, ?)',
-            [session.SESSIONID, serverTotal, payMethod]
+            'INSERT INTO PAYMENT (PAYID, SESSIONID, TOTALAMOUNT, PAYMETHOD) VALUES (?, ?, ?, ?)',
+            [nextPayId, session.SESSIONID, serverTotal, payMethod]
         );
         await conn.query('UPDATE TABLE_SESSION SET ISACTIVE = 0, CLOSED_AT = NOW() WHERE SESSIONID = ?', [session.SESSIONID]);
         await conn.query('UPDATE DINING_TABLE SET STATUS = "AVAILABLE" WHERE TABLEID = ?', [tableId]);
