@@ -196,13 +196,29 @@
     <!-- Modal 4: ประวัติการชำระเงินและออเดอร์ย้อนหลัง (BILL_HISTORY) -->
     <div id="staff-history-modal" onclick="closeOnBackdrop(event, 'staff-history-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
         <div class="bg-white w-full max-w-2xl rounded-3xl p-6 shadow-xl max-h-[85vh] flex flex-col">
-            <div class="flex justify-between items-center pb-3 border-b border-gray-100">
+            <div class="flex justify-between items-center pb-3 border-b border-gray-100 gap-2">
                 <div>
                     <h3 class="text-lg font-bold text-gray-900">📜 ประวัติบิลและการชำระเงินย้อนหลัง</h3>
                     <p id="hist-total-summary" class="text-xs text-emerald-600 font-semibold mt-0.5">ยอดขายรวมทั้งหมด: ฿0.00</p>
                 </div>
-                <button onclick="closeModal('staff-history-modal')" class="text-gray-400 hover:text-gray-600 text-xl">✕</button>
+                <div class="flex items-center gap-2">
+                    <button onclick="openHistoryModal()" class="px-2.5 py-1.5 rounded-xl border border-gray-200 hover:bg-gray-50 text-xs font-medium text-gray-700" title="รีเฟรชประวัติ">
+                        🔄 โหลดใหม่
+                    </button>
+                    <button onclick="closeModal('staff-history-modal')" class="text-gray-400 hover:text-gray-600 text-xl px-1">✕</button>
+                </div>
             </div>
+
+            <div class="pt-3">
+                <input
+                    id="history-search"
+                    type="text"
+                    oninput="renderHistoryList()"
+                    placeholder="🔍 ค้นหาเลขโต๊ะ, ช่องทางชำระ หรือชื่อเมนู..."
+                    class="w-full border border-gray-200 rounded-xl px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+            </div>
+
             <div id="staff-history-list" class="flex-1 overflow-y-auto py-4 space-y-3"></div>
         </div>
     </div>
@@ -585,7 +601,6 @@
             showToast(`ปิดบิล ${closedTableNo} (฿${Number(data.totalAmount).toFixed(2)}) เรียบร้อย`);
             await loadDashboard();
 
-            // ดึงบิลล่าสุดจาก BILL_HISTORY มาเปิดหน้าต่างพิมพ์ใบเสร็จให้อัตโนมัติ
             try {
                 const histRes = await authFetch('/api/staff/history');
                 const histData = await histRes.json();
@@ -677,23 +692,25 @@
             openModal('receipt-modal');
         }
 
-        async function openHistoryModal() {
-            openModal('staff-history-modal');
+        function renderHistoryList() {
             const list = document.getElementById('staff-history-list');
-            list.innerHTML = '<p class="text-center text-gray-400 py-10 text-sm">กำลังโหลดข้อมูลประวัติบิล...</p>';
+            const keyword = (document.getElementById('history-search')?.value || '').trim().toLowerCase();
 
-            const res = await authFetch('/api/staff/history');
-            const data = await res.json();
-            if (!res.ok) {
-                list.innerHTML = `<p class="text-center text-red-500 py-10 text-sm">${escapeHTML(data.error)}</p>`;
-                return;
-            }
+            const filtered = historyBills.filter(b => {
+                if (!keyword) return true;
+                const matchTable = String(b.tableNo || '').toLowerCase().includes(keyword);
+                const matchMethod = String(b.payMethod || '').toLowerCase().includes(keyword);
+                const matchSummary = String(b.itemsSummary || '').toLowerCase().includes(keyword);
+                const matchItems = Array.isArray(b.items) && b.items.some(it =>
+                    String(it.ITEMNAME || '').toLowerCase().includes(keyword)
+                );
+                return matchTable || matchMethod || matchSummary || matchItems;
+            });
 
-            historyBills = normalizeBills(data);
-            const totalSales = historyBills.reduce((sum, b) => sum + Number(b.totalAmount), 0);
-            document.getElementById('hist-total-summary').textContent = `ยอดขายรวม (${historyBills.length} บิลล่าสุด): ฿${totalSales.toFixed(2)}`;
+            const totalSales = filtered.reduce((sum, b) => sum + Number(b.totalAmount), 0);
+            document.getElementById('hist-total-summary').textContent = `ยอดขายรวม (${filtered.length} บิล): ฿${totalSales.toFixed(2)}`;
 
-            list.innerHTML = historyBills.map(b => {
+            list.innerHTML = filtered.map(b => {
                 const paidTime = new Date(b.paidAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
                 const itemsHtml = (b.items && b.items.length > 0)
                     ? b.items.map(it => `
@@ -726,6 +743,22 @@
                     </div>
                 `;
             }).join('') || '<p class="text-center text-gray-400 py-10 text-sm">ยังไม่มีประวัติบิลในระบบ</p>';
+        }
+
+        async function openHistoryModal() {
+            openModal('staff-history-modal');
+            const list = document.getElementById('staff-history-list');
+            list.innerHTML = '<p class="text-center text-gray-400 py-10 text-sm">กำลังโหลดข้อมูลประวัติบิล...</p>';
+
+            const res = await authFetch('/api/staff/history');
+            const data = await res.json();
+            if (!res.ok) {
+                list.innerHTML = `<p class="text-center text-red-500 py-10 text-sm">${escapeHTML(data.error)}</p>`;
+                return;
+            }
+
+            historyBills = normalizeBills(data);
+            renderHistoryList();
         }
 
         function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
