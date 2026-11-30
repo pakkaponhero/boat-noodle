@@ -193,7 +193,7 @@
         </div>
     </div>
 
-    <!-- Modal 4: ประวัติการชำระเงินและออเดอร์ย้อนหลัง -->
+    <!-- Modal 4: ประวัติการชำระเงินและออเดอร์ย้อนหลัง (BILL_HISTORY) -->
     <div id="staff-history-modal" onclick="closeOnBackdrop(event, 'staff-history-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
         <div class="bg-white w-full max-w-2xl rounded-3xl p-6 shadow-xl max-h-[85vh] flex flex-col">
             <div class="flex justify-between items-center pb-3 border-b border-gray-100">
@@ -254,7 +254,7 @@
         let jwtToken = localStorage.getItem('staff_jwt') || null;
         let currentEmployee = JSON.parse(localStorage.getItem('staff_emp') || 'null');
         let currentOrders = [];
-        let historyPayments = [];
+        let historyBills = [];
         let checkoutTarget = null;
 
         function escapeHTML(str) {
@@ -585,15 +585,50 @@
             showToast(`ปิดบิล ${closedTableNo} (฿${Number(data.totalAmount).toFixed(2)}) เรียบร้อย`);
             await loadDashboard();
 
-            // ดึงบิลล่าสุดที่เพิ่งปิดมาเปิดหน้าต่างพิมพ์ใบเสร็จให้อัตโนมัติ
+            // ดึงบิลล่าสุดจาก BILL_HISTORY มาเปิดหน้าต่างพิมพ์ใบเสร็จให้อัตโนมัติ
             try {
                 const histRes = await authFetch('/api/staff/history');
                 const histData = await histRes.json();
-                if (histRes.ok && histData.payments && histData.payments.length > 0) {
-                    historyPayments = histData.payments;
-                    openReceiptModal(historyPayments[0].PAYID);
+                if (histRes.ok) {
+                    const bills = normalizeBills(histData);
+                    if (bills.length > 0) {
+                        historyBills = bills;
+                        openReceiptModal(historyBills[0].billId);
+                    }
                 }
             } catch (e) {}
+        }
+
+        function normalizeBills(histData) {
+            const payments = Array.isArray(histData.payments) ? histData.payments : [];
+            const bills = Array.isArray(histData.bills) ? histData.bills : [];
+
+            if (bills.length > 0) {
+                return bills.map(b => {
+                    const matchedPayment = payments.find(p => Number(p.SESSIONID) === Number(b.SESSIONID));
+                    return {
+                        billId: b.BILLID,
+                        sessionId: b.SESSIONID,
+                        tableNo: b.TABLENO,
+                        totalAmount: Number(b.TOTALAMOUNT || 0),
+                        payMethod: b.PAYMETHOD || '-',
+                        itemsSummary: b.ITEMS_SUMMARY || '',
+                        paidAt: b.PAIDAT,
+                        items: matchedPayment && Array.isArray(matchedPayment.items) ? matchedPayment.items : []
+                    };
+                });
+            }
+
+            return payments.map(p => ({
+                billId: p.PAYID,
+                sessionId: p.SESSIONID,
+                tableNo: p.TABLENO,
+                totalAmount: Number(p.TOTALAMOUNT || 0),
+                payMethod: p.PAYMETHOD || '-',
+                itemsSummary: '',
+                paidAt: p.PAIDAT,
+                items: Array.isArray(p.items) ? p.items : []
+            }));
         }
 
         function openTicketModal(orderId) {
@@ -615,25 +650,29 @@
             openModal('ticket-modal');
         }
 
-        function openReceiptModal(payId) {
-            const pay = historyPayments.find(p => p.PAYID === payId);
-            if (!pay) return;
-            const paidTime = new Date(pay.PAIDAT).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
+        function openReceiptModal(billId) {
+            const bill = historyBills.find(b => Number(b.billId) === Number(billId));
+            if (!bill) return;
+            const paidTime = new Date(bill.paidAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
 
-            document.getElementById('rcp-meta').textContent = `ใบเสร็จ #${pay.PAYID} • ${pay.TABLENO} (รอบ #${pay.SESSIONID})`;
+            document.getElementById('rcp-meta').textContent = `บิลประวัติ #${bill.billId} • ${bill.tableNo} (รอบ #${bill.sessionId})`;
             document.getElementById('rcp-date').textContent = `วันที่: ${paidTime} น.`;
-            document.getElementById('rcp-total').textContent = `฿${Number(pay.TOTALAMOUNT).toFixed(2)}`;
-            document.getElementById('rcp-method').textContent = pay.PAYMETHOD;
+            document.getElementById('rcp-total').textContent = `฿${Number(bill.totalAmount).toFixed(2)}`;
+            document.getElementById('rcp-method').textContent = bill.payMethod;
             document.getElementById('rcp-cashier').textContent = `${currentEmployee.FIRSTNAME} ${currentEmployee.LASTNAME}`;
 
-            document.getElementById('rcp-items').innerHTML = pay.items.length > 0
-                ? pay.items.map(it => `
+            if (bill.items && bill.items.length > 0) {
+                document.getElementById('rcp-items').innerHTML = bill.items.map(it => `
                     <div class="flex justify-between items-start text-[11px]">
                         <span class="pr-2">${escapeHTML(it.ITEMNAME)} ${it.GUESTNAME ? `(${escapeHTML(it.GUESTNAME)})` : ''} x${it.QUANTITY}</span>
                         <span class="shrink-0 font-semibold">฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
                     </div>
-                `).join('')
-                : '<p class="text-center text-[11px] text-gray-400 py-1">- ไม่มีรายการอาหาร (ปิดโต๊ะเปล่า) -</p>';
+                `).join('');
+            } else if (bill.itemsSummary) {
+                document.getElementById('rcp-items').innerHTML = `<p class="text-[11px] text-gray-700">${escapeHTML(bill.itemsSummary)}</p>`;
+            } else {
+                document.getElementById('rcp-items').innerHTML = '<p class="text-center text-[11px] text-gray-400 py-1">- ไม่มีรายการอาหาร (ปิดโต๊ะเปล่า) -</p>';
+            }
 
             openModal('receipt-modal');
         }
@@ -641,7 +680,7 @@
         async function openHistoryModal() {
             openModal('staff-history-modal');
             const list = document.getElementById('staff-history-list');
-            list.innerHTML = '<p class="text-center text-gray-400 py-10 text-sm">กำลังโหลดข้อมูลประวัติ...</p>';
+            list.innerHTML = '<p class="text-center text-gray-400 py-10 text-sm">กำลังโหลดข้อมูลประวัติบิล...</p>';
 
             const res = await authFetch('/api/staff/history');
             const data = await res.json();
@@ -650,37 +689,43 @@
                 return;
             }
 
-            historyPayments = data.payments;
-            const totalSales = historyPayments.reduce((sum, p) => sum + Number(p.TOTALAMOUNT), 0);
-            document.getElementById('hist-total-summary').textContent = `ยอดขายรวม (${historyPayments.length} บิลล่าสุด): ฿${totalSales.toFixed(2)}`;
+            historyBills = normalizeBills(data);
+            const totalSales = historyBills.reduce((sum, b) => sum + Number(b.totalAmount), 0);
+            document.getElementById('hist-total-summary').textContent = `ยอดขายรวม (${historyBills.length} บิลล่าสุด): ฿${totalSales.toFixed(2)}`;
 
-            list.innerHTML = historyPayments.map(p => {
-                const paidTime = new Date(p.PAIDAT).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
+            list.innerHTML = historyBills.map(b => {
+                const paidTime = new Date(b.paidAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
+                const itemsHtml = (b.items && b.items.length > 0)
+                    ? b.items.map(it => `
+                        <div class="flex justify-between">
+                            <span>• ${escapeHTML(it.ITEMNAME)} ${it.GUESTNAME ? `(${escapeHTML(it.GUESTNAME)})` : ''} x${it.QUANTITY}</span>
+                            <span>฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
+                        </div>
+                    `).join('')
+                    : (b.itemsSummary
+                        ? `<p class="text-gray-700">• ${escapeHTML(b.itemsSummary)}</p>`
+                        : '<p class="text-gray-400">- ไม่มีรายการอาหาร -</p>');
+
                 return `
                     <div class="border border-gray-200 rounded-2xl p-4 bg-gray-50/60">
                         <div class="flex justify-between items-start pb-2 border-b border-gray-200 gap-2">
                             <div>
-                                <span class="font-bold text-gray-900">ใบเสร็จ #${p.PAYID} • ${escapeHTML(p.TABLENO)} (รอบ #${p.SESSIONID})</span>
-                                <p class="text-xs text-gray-500">ชำระเมื่อ: ${paidTime} น. • ช่องทาง: <span class="font-semibold text-gray-700">${escapeHTML(p.PAYMETHOD)}</span></p>
+                                <span class="font-bold text-gray-900">บิลประวัติ #${b.billId} • ${escapeHTML(b.tableNo)} (รอบ #${b.sessionId})</span>
+                                <p class="text-xs text-gray-500">ชำระเมื่อ: ${paidTime} น. • ช่องทาง: <span class="font-semibold text-gray-700">${escapeHTML(b.payMethod)}</span></p>
                             </div>
                             <div class="flex items-center gap-2 shrink-0">
-                                <span class="text-base font-bold text-emerald-600">฿${Number(p.TOTALAMOUNT).toFixed(2)}</span>
-                                <button onclick="openReceiptModal(${p.PAYID})" class="px-2.5 py-1.5 bg-white border border-gray-300 hover:bg-gray-100 rounded-lg text-xs font-semibold text-gray-800 shadow-xs">
+                                <span class="text-base font-bold text-emerald-600">฿${Number(b.totalAmount).toFixed(2)}</span>
+                                <button onclick="openReceiptModal(${b.billId})" class="px-2.5 py-1.5 bg-white border border-gray-300 hover:bg-gray-100 rounded-lg text-xs font-semibold text-gray-800 shadow-xs">
                                     🖨️ พิมพ์ใบเสร็จ
                                 </button>
                             </div>
                         </div>
                         <div class="mt-2 space-y-1 text-xs text-gray-600">
-                            ${p.items.map(it => `
-                                <div class="flex justify-between">
-                                    <span>• ${escapeHTML(it.ITEMNAME)} ${it.GUESTNAME ? `(${escapeHTML(it.GUESTNAME)})` : ''} x${it.QUANTITY}</span>
-                                    <span>฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
-                                </div>
-                            `).join('')}
+                            ${itemsHtml}
                         </div>
                     </div>
                 `;
-            }).join('') || '<p class="text-center text-gray-400 py-10 text-sm">ยังไม่มีประวัติการชำระเงิน</p>';
+            }).join('') || '<p class="text-center text-gray-400 py-10 text-sm">ยังไม่มีประวัติบิลในระบบ</p>';
         }
 
         function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
