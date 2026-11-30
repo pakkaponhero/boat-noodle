@@ -11,8 +11,8 @@
         body { font-family: 'Prompt', sans-serif; background-color: #f3f4f6; }
         @media print {
             body * { visibility: hidden; }
-            #print-area, #print-area * { visibility: visible; }
-            #print-area { position: absolute; left: 0; top: 0; width: 100%; }
+            .printable-slip, .printable-slip * { visibility: visible; }
+            .printable-slip { position: fixed; left: 0; top: 0; width: 100%; background: #fff; padding: 16px; }
         }
     </style>
 </head>
@@ -96,7 +96,7 @@
             </div>
         </div>
 
-        <!-- Main Workspace (จัดคอลัมน์อัตโนมัติตามตำแหน่งพนักงาน) -->
+        <!-- Main Workspace -->
         <div class="max-w-7xl mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <section id="sec-tables" class="lg:col-span-4 bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
                 <div class="flex justify-between items-center mb-4">
@@ -187,7 +187,7 @@
                 </div>
             </div>
             <div class="flex gap-2 mt-4">
-                <button onclick="window.print()" class="flex-1 bg-gray-900 text-white py-2.5 rounded-xl text-xs font-semibold">🖨️ สั่งพิมพ์ใบครัว</button>
+                <button onclick="printSlip('print-area')" class="flex-1 bg-gray-900 text-white py-2.5 rounded-xl text-xs font-semibold">🖨️ สั่งพิมพ์ใบครัว</button>
                 <button onclick="closeModal('ticket-modal')" class="px-4 bg-gray-100 text-gray-700 py-2.5 rounded-xl text-xs font-medium">ปิด</button>
             </div>
         </div>
@@ -207,6 +207,46 @@
         </div>
     </div>
 
+    <!-- Modal 5: ใบเสร็จรับเงิน (Receipt Print Modal) -->
+    <div id="receipt-modal" onclick="closeOnBackdrop(event, 'receipt-modal')" class="hidden fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-xs rounded-2xl p-5 shadow-2xl">
+            <div id="receipt-print-area" class="font-mono text-xs text-gray-900 space-y-2.5 border border-dashed border-gray-300 p-4 rounded-lg bg-white">
+                <div class="text-center border-b border-dashed border-gray-300 pb-2.5">
+                    <p class="font-bold text-sm">🍜 Smart Boat Noodle</p>
+                    <p class="text-[11px] text-gray-600">ใบเสร็จรับเงินอย่างย่อ (Receipt)</p>
+                    <p id="rcp-meta" class="text-[11px] mt-1 font-semibold"></p>
+                    <p id="rcp-date" class="text-[10px] text-gray-500"></p>
+                </div>
+                <div id="rcp-items" class="space-y-1.5 py-1 border-b border-dashed border-gray-300"></div>
+                <div class="space-y-1 pt-0.5">
+                    <div class="flex justify-between font-bold text-sm">
+                        <span>ยอดรวมสุทธิ</span>
+                        <span id="rcp-total">฿0.00</span>
+                    </div>
+                    <div class="flex justify-between text-[11px] text-gray-600">
+                        <span>ช่องทางชำระเงิน</span>
+                        <span id="rcp-method">-</span>
+                    </div>
+                    <div class="flex justify-between text-[11px] text-gray-600">
+                        <span>พนักงานรับชำระ</span>
+                        <span id="rcp-cashier">-</span>
+                    </div>
+                </div>
+                <div class="border-t border-dashed border-gray-300 pt-2 text-center text-[11px] text-gray-500">
+                    ขอบคุณที่ใช้บริการครับ 🙏
+                </div>
+            </div>
+            <div class="flex gap-2 mt-4">
+                <button onclick="printSlip('receipt-print-area')" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-xs font-semibold shadow-sm">
+                    🖨️ สั่งพิมพ์ใบเสร็จ
+                </button>
+                <button onclick="closeModal('receipt-modal')" class="px-4 bg-gray-100 hover:bg-gray-200 text-gray-700 py-2.5 rounded-xl text-xs font-medium">
+                    ปิด
+                </button>
+            </div>
+        </div>
+    </div>
+
     <div id="toast" class="hidden fixed bottom-5 right-5 bg-gray-900 text-white text-xs px-4 py-3 rounded-xl shadow-lg z-50"></div>
 
     <script>
@@ -214,6 +254,7 @@
         let jwtToken = localStorage.getItem('staff_jwt') || null;
         let currentEmployee = JSON.parse(localStorage.getItem('staff_emp') || 'null');
         let currentOrders = [];
+        let historyPayments = [];
         let checkoutTarget = null;
 
         function escapeHTML(str) {
@@ -224,6 +265,15 @@
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#039;');
+        }
+
+        function printSlip(elementId) {
+            document.querySelectorAll('.printable-slip').forEach(el => el.classList.remove('printable-slip'));
+            const target = document.getElementById(elementId);
+            if (target) {
+                target.classList.add('printable-slip');
+                window.print();
+            }
         }
 
         async function authFetch(url, options = {}) {
@@ -240,7 +290,6 @@
             return res;
         }
 
-        // ปรับ Layout และปุ่มการทำงานตาม Role ของพนักงาน
         function applyRoleLayout(role) {
             const secTables = document.getElementById('sec-tables');
             const secOrders = document.getElementById('sec-orders');
@@ -249,7 +298,6 @@
             const kpiRev = document.getElementById('kpi-revenue-card');
             const subtitle = document.getElementById('role-workspace-subtitle');
 
-            // ค่าเริ่มต้นแสดงครบ (Admin / Manager)
             secTables.classList.remove('hidden');
             secOrders.classList.remove('hidden');
             secRequests.classList.remove('hidden');
@@ -260,7 +308,6 @@
             secRequests.className = 'lg:col-span-3 bg-white rounded-2xl shadow-sm border border-gray-100 p-5';
 
             if (role === 'Chef') {
-                // ห้องครัว: โฟกัสเฉพาะจอรับออเดอร์ทำอาหารเต็มพื้นที่
                 secTables.classList.add('hidden');
                 secRequests.classList.add('hidden');
                 btnHistory.classList.add('hidden');
@@ -268,12 +315,10 @@
                 secOrders.className = 'lg:col-span-12 bg-white rounded-2xl shadow-sm border border-gray-100 p-5';
                 subtitle.textContent = 'โหมดห้องครัว (Kitchen Display System)';
             } else if (role === 'Waiter') {
-                // พนักงานเสิร์ฟ: เปิดโต๊ะ, แสดง QR, เสิร์ฟอาหาร, รับแจ้งเรียกพนักงาน (ไม่เห็นยอดเงิน/เช็คบิล)
                 btnHistory.classList.add('hidden');
                 kpiRev.classList.add('hidden');
                 subtitle.textContent = 'โหมดพนักงานบริการ (เปิดโต๊ะ & เสิร์ฟอาหาร)';
             } else if (role === 'Cashier') {
-                // แคชเชียร์: เปิดโต๊ะ, เช็คบิล/ปิดโต๊ะ, ดูประวัติบิล
                 secOrders.classList.add('hidden');
                 secTables.className = 'lg:col-span-8 bg-white rounded-2xl shadow-sm border border-gray-100 p-5';
                 secRequests.className = 'lg:col-span-4 bg-white rounded-2xl shadow-sm border border-gray-100 p-5';
@@ -380,6 +425,7 @@
                 const canOpenTable = ['Admin', 'Manager', 'Cashier', 'Waiter'].includes(role);
                 const canCook = ['Admin', 'Manager', 'Chef'].includes(role);
                 const canServe = ['Admin', 'Manager', 'Chef', 'Waiter'].includes(role);
+                const canCancel = ['Admin', 'Manager', 'Chef', 'Waiter'].includes(role);
 
                 document.getElementById('tables-grid').innerHTML = tables.map(t => {
                     const isOpen = t.STATUS === 'OCCUPIED';
@@ -429,6 +475,7 @@
                 document.getElementById('orders-list').innerHTML = orders.map(ord => {
                     const st = statusBadge[ord.ORDERSTATUS] || statusBadge.PENDING;
                     const timeStr = new Date(ord.ORDERTIME).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+                    const isActiveOrder = ['PENDING', 'COOKING'].includes(ord.ORDERSTATUS);
                     return `
                         <div class="border rounded-2xl p-4 ${st.card}">
                             <div class="flex justify-between items-center pb-2.5 border-b border-gray-200/70">
@@ -468,6 +515,11 @@
                                 ${ord.ORDERSTATUS === 'COOKING' && canServe ? `
                                     <button onclick="updateOrder(${ord.ORDERID}, 'SERVED')" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs py-2 rounded-xl font-semibold shadow-sm">
                                         ✅ ปรุงเสร็จ / เสิร์ฟแล้ว
+                                    </button>
+                                ` : ''}
+                                ${isActiveOrder && canCancel ? `
+                                    <button onclick="cancelOrder(${ord.ORDERID}, '${escapeHTML(ord.TABLENO)}')" class="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-xl text-xs font-semibold">
+                                        ❌ ยกเลิก
                                     </button>
                                 ` : ''}
                             </div>
@@ -526,6 +578,20 @@
             loadDashboard();
         }
 
+        async function cancelOrder(orderId, tableNo) {
+            if (!confirm(`ยืนยันการยกเลิกออเดอร์ บิล #${orderId} (${tableNo}) ใช่หรือไม่?\n(ยอดเงินของบิลนี้จะถูกหักออกจากโต๊ะอัตโนมัติ)`)) {
+                return;
+            }
+            const res = await authFetch(`/api/staff/orders/${orderId}/status`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: 'CANCELLED' })
+            });
+            const data = await res.json();
+            if (!res.ok) return alert(data.error);
+            showToast(`❌ ยกเลิกออเดอร์ บิล #${orderId} (${tableNo}) แล้ว`);
+            loadDashboard();
+        }
+
         async function doneRequest(reqId) {
             await authFetch(`/api/staff/service-requests/${reqId}/done`, { method: 'PATCH' });
             showToast('เคลียร์รายการเรียกพนักงานแล้ว');
@@ -542,7 +608,6 @@
         async function confirmCheckout(forceClose = false) {
             if (!checkoutTarget) return;
 
-            // ถามยืนยันก่อนปิดโต๊ะเปล่าที่ยังไม่มียอดสั่งอาหาร (฿0.00)
             if (checkoutTarget.totalAmount === 0 && !forceClose) {
                 if (!confirm(`${checkoutTarget.tableNo} ยังไม่มียอดสั่งอาหาร (฿0.00) ต้องการปิดโต๊ะเปล่าใช่หรือไม่?`)) {
                     return;
@@ -564,9 +629,20 @@
                 }
                 return alert(data.error);
             }
+            const closedTableNo = checkoutTarget.tableNo;
             closeModal('checkout-modal');
-            showToast(`ปิดบิล ${checkoutTarget.tableNo} (฿${Number(data.totalAmount).toFixed(2)}) เรียบร้อย`);
-            loadDashboard();
+            showToast(`ปิดบิล ${closedTableNo} (฿${Number(data.totalAmount).toFixed(2)}) เรียบร้อย`);
+            await loadDashboard();
+
+            // ดึงบิลล่าสุดที่เพิ่งปิดมาเปิดหน้าต่างพิมพ์ใบเสร็จให้อัตโนมัติ
+            try {
+                const histRes = await authFetch('/api/staff/history');
+                const histData = await histRes.json();
+                if (histRes.ok && histData.payments && histData.payments.length > 0) {
+                    historyPayments = histData.payments;
+                    openReceiptModal(historyPayments[0].PAYID);
+                }
+            } catch (e) {}
         }
 
         function openTicketModal(orderId) {
@@ -588,6 +664,29 @@
             openModal('ticket-modal');
         }
 
+        function openReceiptModal(payId) {
+            const pay = historyPayments.find(p => p.PAYID === payId);
+            if (!pay) return;
+            const paidTime = new Date(pay.PAIDAT).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
+
+            document.getElementById('rcp-meta').textContent = `ใบเสร็จ #${pay.PAYID} • ${pay.TABLENO} (รอบ #${pay.SESSIONID})`;
+            document.getElementById('rcp-date').textContent = `วันที่: ${paidTime} น.`;
+            document.getElementById('rcp-total').textContent = `฿${Number(pay.TOTALAMOUNT).toFixed(2)}`;
+            document.getElementById('rcp-method').textContent = pay.PAYMETHOD;
+            document.getElementById('rcp-cashier').textContent = `${currentEmployee.FIRSTNAME} ${currentEmployee.LASTNAME}`;
+
+            document.getElementById('rcp-items').innerHTML = pay.items.length > 0
+                ? pay.items.map(it => `
+                    <div class="flex justify-between items-start text-[11px]">
+                        <span class="pr-2">${escapeHTML(it.ITEMNAME)} ${it.GUESTNAME ? `(${escapeHTML(it.GUESTNAME)})` : ''} x${it.QUANTITY}</span>
+                        <span class="shrink-0 font-semibold">฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
+                    </div>
+                `).join('')
+                : '<p class="text-center text-[11px] text-gray-400 py-1">- ไม่มีรายการอาหาร (ปิดโต๊ะเปล่า) -</p>';
+
+            openModal('receipt-modal');
+        }
+
         async function openHistoryModal() {
             openModal('staff-history-modal');
             const list = document.getElementById('staff-history-list');
@@ -600,20 +699,25 @@
                 return;
             }
 
-            const payments = data.payments;
-            const totalSales = payments.reduce((sum, p) => sum + Number(p.TOTALAMOUNT), 0);
-            document.getElementById('hist-total-summary').textContent = `ยอดขายรวม (${payments.length} บิลล่าสุด): ฿${totalSales.toFixed(2)}`;
+            historyPayments = data.payments;
+            const totalSales = historyPayments.reduce((sum, p) => sum + Number(p.TOTALAMOUNT), 0);
+            document.getElementById('hist-total-summary').textContent = `ยอดขายรวม (${historyPayments.length} บิลล่าสุด): ฿${totalSales.toFixed(2)}`;
 
-            list.innerHTML = payments.map(p => {
+            list.innerHTML = historyPayments.map(p => {
                 const paidTime = new Date(p.PAIDAT).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
                 return `
                     <div class="border border-gray-200 rounded-2xl p-4 bg-gray-50/60">
-                        <div class="flex justify-between items-start pb-2 border-b border-gray-200">
+                        <div class="flex justify-between items-start pb-2 border-b border-gray-200 gap-2">
                             <div>
                                 <span class="font-bold text-gray-900">ใบเสร็จ #${p.PAYID} • ${escapeHTML(p.TABLENO)} (รอบ #${p.SESSIONID})</span>
                                 <p class="text-xs text-gray-500">ชำระเมื่อ: ${paidTime} น. • ช่องทาง: <span class="font-semibold text-gray-700">${escapeHTML(p.PAYMETHOD)}</span></p>
                             </div>
-                            <span class="text-base font-bold text-emerald-600">฿${Number(p.TOTALAMOUNT).toFixed(2)}</span>
+                            <div class="flex items-center gap-2 shrink-0">
+                                <span class="text-base font-bold text-emerald-600">฿${Number(p.TOTALAMOUNT).toFixed(2)}</span>
+                                <button onclick="openReceiptModal(${p.PAYID})" class="px-2.5 py-1.5 bg-white border border-gray-300 hover:bg-gray-100 rounded-lg text-xs font-semibold text-gray-800 shadow-xs">
+                                    🖨️ พิมพ์ใบเสร็จ
+                                </button>
+                            </div>
                         </div>
                         <div class="mt-2 space-y-1 text-xs text-gray-600">
                             ${p.items.map(it => `
