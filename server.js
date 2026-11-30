@@ -81,8 +81,8 @@ io.on('connection', (socket) => {
     });
 });
 
-// 4. Middleware ตรวจสอบ JWT Token และ Role ของพนักงาน
-function verifyStaff(allowedRoles = []) {
+// 4. Middleware ตรวจสอบ JWT Token ของพนักงาน (รองรับทุกบัญชีพนักงานที่ล็อกอินผ่าน)
+function verifyStaff() {
     return (req, res, next) => {
         const authHeader = req.headers.authorization;
         if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -91,9 +91,6 @@ function verifyStaff(allowedRoles = []) {
         const token = authHeader.split(' ')[1];
         try {
             const decoded = jwt.verify(token, JWT_SECRET);
-            if (allowedRoles.length > 0 && !allowedRoles.includes(decoded.role)) {
-                return res.status(403).json({ error: `สิทธิ์ตำแหน่ง ${decoded.role} ไม่สามารถทำรายการนี้ได้` });
-            }
             req.staff = decoded;
             next();
         } catch (err) {
@@ -102,7 +99,7 @@ function verifyStaff(allowedRoles = []) {
     };
 }
 
-// ฟังก์ชันตรวจสอบ Session ของโต๊ะที่ยังเปิดอยู่ (ตัดเงื่อนไข 4 ชม. ออกเพื่อเลี่ยงปัญหา Timezone)
+// ฟังก์ชันตรวจสอบ Session ของโต๊ะที่ยังเปิดอยู่
 async function getValidSession(connOrPool, token) {
     if (!token || typeof token !== 'string') return null;
     const [sessions] = await connOrPool.query(
@@ -431,7 +428,7 @@ app.get('/api/staff/dashboard', verifyStaff(), async (req, res) => {
             JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID
             LEFT JOIN EMPLOYEE e ON o.EMPID = e.EMPID
             WHERE ts.ISACTIVE = 1
-            ORDER BY FIELD(o.ORDERSTATUS, 'PENDING', 'COOKING', 'SERVED'), o.ORDERTIME ASC
+            ORDER BY FIELD(o.ORDERSTATUS, 'PENDING', 'COOKING', 'SERVED', 'CANCELLED'), o.ORDERTIME ASC
         `);
 
         for (let ord of orders) {
@@ -489,7 +486,7 @@ app.get('/api/staff/tables/:tableId/qr', verifyStaff(), async (req, res) => {
 });
 
 // เปิดโต๊ะ (ป้องกันการเปิดซ้ำซ้อน)
-app.post('/api/staff/tables/:tableId/open', verifyStaff(['Admin', 'Manager', 'Cashier', 'Waiter']), async (req, res) => {
+app.post('/api/staff/tables/:tableId/open', verifyStaff(), async (req, res) => {
     const tableId = parseInt(req.params.tableId, 10);
     if (isNaN(tableId)) return res.status(400).json({ error: 'รหัสโต๊ะไม่ถูกต้อง' });
 
@@ -516,18 +513,14 @@ app.post('/api/staff/tables/:tableId/open', verifyStaff(['Admin', 'Manager', 'Ca
     }
 });
 
-// เปลี่ยนสถานะออเดอร์ (แยกสิทธิ์ตาม Role + ดึง empId จาก JWT Token โดยตรง)
-app.patch('/api/staff/orders/:orderId/status', verifyStaff(['Admin', 'Manager', 'Chef', 'Waiter']), async (req, res) => {
+// เปลี่ยนสถานะออเดอร์ (พนักงานทุกคนที่ล็อกอินเข้ามาอัปเดตสถานะและยกเลิกออเดอร์ได้)
+app.patch('/api/staff/orders/:orderId/status', verifyStaff(), async (req, res) => {
     const orderId = parseInt(req.params.orderId, 10);
     const { status } = req.body;
     const allowedStatuses = ['COOKING', 'SERVED', 'CANCELLED'];
 
     if (isNaN(orderId) || !allowedStatuses.includes(status)) {
         return res.status(400).json({ error: 'สถานะออเดอร์ไม่ถูกต้อง' });
-    }
-
-    if (req.staff.role === 'Chef' && status === 'CANCELLED') {
-        return res.status(403).json({ error: 'ตำแหน่ง Chef ไม่สามารถยกเลิกออเดอร์ได้' });
     }
 
     try {
@@ -549,7 +542,7 @@ app.patch('/api/staff/orders/:orderId/status', verifyStaff(['Admin', 'Manager', 
     }
 });
 
-app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(['Admin', 'Manager', 'Waiter', 'Cashier']), async (req, res) => {
+app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(), async (req, res) => {
     const reqId = parseInt(req.params.reqId, 10);
     if (isNaN(reqId)) return res.status(400).json({ error: 'รหัสคำขอไม่ถูกต้อง' });
 
@@ -562,7 +555,7 @@ app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(['Admin', 'Mana
 });
 
 // เช็คบิล & ปิดโต๊ะ (คำนวณยอดเงินใน Server + ป้องกันบิลซ้ำ + เช็กออเดอร์ค้าง)
-app.post('/api/staff/tables/:tableId/checkout', verifyStaff(['Admin', 'Manager', 'Cashier']), async (req, res) => {
+app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) => {
     const tableId = parseInt(req.params.tableId, 10);
     const { payMethod, forceClose } = req.body;
     const allowedPayMethods = ['QR PromptPay', 'เงินสด (Cash)'];
@@ -620,7 +613,7 @@ app.post('/api/staff/tables/:tableId/checkout', verifyStaff(['Admin', 'Manager',
 });
 
 // ประวัติบิลย้อนหลัง
-app.get('/api/staff/history', verifyStaff(['Admin', 'Manager', 'Cashier']), async (req, res) => {
+app.get('/api/staff/history', verifyStaff(), async (req, res) => {
     try {
         const [payments] = await pool.query(`
             SELECT p.*, ts.OPENED_AT, ts.CLOSED_AT, dt.TABLENO
