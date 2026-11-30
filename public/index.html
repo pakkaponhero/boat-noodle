@@ -1,685 +1,645 @@
-<!DOCTYPE html>
-<html lang="th">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>สั่งอาหารผ่านมือถือ - Smart Boat Noodle</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="/socket.io/socket.io.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <style>
-        body { font-family: 'Prompt', sans-serif; background-color: #f3f4f6; -webkit-tap-highlight-color: transparent; }
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-        .tab-active { color: #ea580c; border-bottom: 2.5px solid #ea580c; font-weight: 600; }
-        @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
-        .animate-slide-up { animation: slideUp 0.22s ease-out forwards; }
-    </style>
-</head>
-<body class="max-w-md mx-auto bg-white min-h-screen shadow-sm relative pb-28 text-gray-800">
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const mysql = require('mysql2/promise');
+const crypto = require('crypto');
+const cors = require('cors');
+const path = require('path');
+const QRCode = require('qrcode');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 
-    <!-- Top Sticky Header -->
-    <header class="sticky top-0 z-30 bg-white border-b border-gray-100">
-        <div class="flex items-center justify-between px-4 py-3 gap-1.5">
-            <div class="flex items-center gap-1.5 bg-gray-100 px-2.5 py-1.5 rounded-full shrink-0">
-                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                <span id="table-badge" class="text-xs font-medium text-gray-800">กำลังโหลด...</span>
-            </div>
+const app = express();
+const server = http.createServer(app);
 
-            <div class="flex items-center gap-1.5">
-                <!-- ปุ่มแสดง/เปลี่ยนชื่อผู้สั่ง -->
-                <button onclick="openModal('guest-modal')" class="flex items-center gap-1 bg-orange-50 text-orange-700 border border-orange-200 px-2.5 py-1.5 rounded-full text-xs font-semibold active:scale-95 transition">
-                    <span>👤</span>
-                    <span id="guest-name-badge" class="max-w-[64px] truncate">ระบุชื่อ</span>
-                </button>
+// 1. ตั้งค่า Trust Proxy สำหรับ Render เพื่อให้ req.protocol เป็น https เสมอ
+app.set('trust proxy', 1);
 
-                <!-- ปุ่มแชร์ลิงก์ชวนเพื่อนร่วมโต๊ะ -->
-                <button onclick="shareTableLink()" class="flex items-center gap-1 bg-sky-50 text-sky-700 border border-sky-200 px-2.5 py-1.5 rounded-full text-xs font-semibold active:scale-95 transition" title="แชร์ลิงก์ให้เพื่อนร่วมโต๊ะ">
-                    <span>🔗</span>
-                    <span>ชวนเพื่อน</span>
-                </button>
+const JWT_SECRET = process.env.JWT_SECRET || 'smart-boat-noodle-secret-key-2026';
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
 
-                <!-- Call Staff Bell Icon -->
-                <button onclick="openModal('service-modal')" class="w-8 h-8 rounded-full bg-gray-50 hover:bg-orange-50 flex items-center justify-center text-gray-700 border border-gray-200 transition active:scale-95 shrink-0" title="เรียกพนักงาน">
-                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-                    </svg>
-                </button>
+const io = new Server(server, {
+    cors: { origin: ALLOWED_ORIGIN, methods: ['GET', 'POST', 'PATCH'] }
+});
 
-                <!-- Receipt / Order History Icon -->
-                <button onclick="openModal('history-modal')" class="w-8 h-8 rounded-full bg-gray-50 hover:bg-orange-50 flex items-center justify-center text-gray-700 border border-gray-200 relative transition active:scale-95 shrink-0" title="รายการที่สั่ง">
-                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                    </svg>
-                    <span id="order-dot" class="hidden absolute top-1 right-1 w-2 h-2 bg-orange-500 rounded-full ring-2 ring-white"></span>
-                </button>
-            </div>
-        </div>
+// 2. Security Headers & Rate Limiting
+app.use(helmet({
+    contentSecurityPolicy: false // ปิด CSP ชั่วคราวเพื่อให้ Tailwind CDN และ Google Fonts โหลดได้
+}));
+app.use(cors({ origin: ALLOWED_ORIGIN }));
+app.use(express.json({ limit: '50kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
 
-        <!-- Search Input Bar (Toggleable) -->
-        <div id="search-bar-box" class="hidden px-4 pb-2.5">
-            <div class="relative">
-                <input id="search-input" type="text" oninput="filterMenu()" placeholder="ค้นหาชื่อเมนูอาหาร..." class="w-full bg-gray-100 text-sm rounded-xl pl-9 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-orange-500">
-                <svg class="w-4 h-4 text-gray-400 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-                <button onclick="toggleSearch()" class="absolute right-2.5 top-2 text-gray-400 text-sm">✕</button>
-            </div>
-        </div>
+const apiLimiter = rateLimit({
+    windowMs: 1 * 60 * 1000, // 1 นาที
+    max: 100, // จำกัด 100 request ต่อนาทีต่อ IP
+    message: { error: 'ส่งคำขอถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' }
+});
 
-        <!-- Row 2: Search Icon + All Categories Icon + Horizontal Category Tabs -->
-        <div class="flex items-center px-3 border-t border-gray-100 bg-white">
-            <button onclick="toggleSearch()" class="p-2.5 text-gray-600 hover:text-orange-600 shrink-0" title="ค้นหา">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-            </button>
-            <button onclick="openModal('cat-drawer-modal')" class="p-2.5 text-gray-600 hover:text-orange-600 shrink-0 mr-1" title="หมวดหมู่ทั้งหมด">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
-            </button>
-            <div id="category-tabs" class="flex items-center gap-5 overflow-x-auto no-scrollbar text-sm"></div>
-        </div>
-    </header>
+const orderLimiter = rateLimit({
+    windowMs: 1 * 60 * 1000,
+    max: 20, // จำกัดการสั่งอาหาร/เรียกพนักงาน 20 ครั้งต่อนาที
+    message: { error: 'ทำรายการเร็วเกินไป กรุณารอสักครู่' }
+});
 
-    <!-- Main Menu Sections -->
-    <main id="menu-container" class="px-4 pt-4 space-y-7"></main>
+app.use('/api/', apiLimiter);
 
-    <!-- Floating Cart Bar -->
-    <div id="cart-bar" class="hidden fixed bottom-4 left-0 right-0 max-w-md mx-auto px-4 z-30">
-        <button onclick="openModal('cart-modal')" class="w-full bg-orange-600 hover:bg-orange-700 text-white py-3.5 px-4 rounded-xl shadow-lg flex items-center justify-between font-medium transition active:scale-[0.99]">
-            <span id="cart-count" class="bg-white text-orange-600 font-bold px-2.5 py-0.5 rounded-lg text-sm">0</span>
-            <span class="text-base">ดูตะกร้าร่วมกันทั้งโต๊ะ</span>
-            <span id="cart-total" class="font-semibold">฿0.00</span>
-        </button>
-    </div>
+// เชื่อมต่อฐานข้อมูล TiDB Cloud
+const pool = mysql.createPool({
+    host: process.env.DB_HOST || 'localhost',
+    port: process.env.DB_PORT || 3306,
+    user: process.env.DB_USER || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_NAME || 'test',
+    ssl: process.env.DB_HOST ? { minVersion: 'TLSv1.2', rejectUnauthorized: true } : undefined,
+    waitForConnections: true,
+    connectionLimit: 10
+});
 
-    <!-- Modal 0: กรอกชื่อผู้สั่ง (SESSION_GUEST) -->
-    <div id="guest-modal" class="hidden fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-        <div class="bg-white w-full max-w-sm rounded-3xl p-6 shadow-xl text-center">
-            <div class="w-14 h-14 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center text-2xl mx-auto mb-3">🍜</div>
-            <h3 class="text-lg font-bold text-gray-900">ยินดีต้อนรับสู่ Smart Boat Noodle</h3>
-            <p class="text-xs text-gray-500 mt-1 mb-4">กรุณาระบุชื่อเล่นของคุณ เพื่อให้เพื่อนร่วมโต๊ะและพนักงานทราบว่าชามนี้เป็นของใคร</p>
-            <form onsubmit="registerGuest(event)" class="space-y-3">
-                <input id="guest-name-input" type="text" required maxlength="30" placeholder="เช่น ก้อง, แพรว, พี่บอส..." class="w-full border border-gray-300 rounded-xl px-4 py-3 text-sm text-center font-medium focus:outline-none focus:ring-2 focus:ring-orange-500">
-                <button type="submit" class="w-full bg-orange-600 hover:bg-orange-700 text-white py-3 rounded-xl font-semibold text-sm shadow-sm">
-                    เริ่มสั่งอาหาร
-                </button>
-            </form>
-        </div>
-    </div>
+// เก็บตะกร้าร่วมกันของแต่ละ Session เพื่อให้เพื่อนร่วมโต๊ะแชร์ตะกร้ากันได้แบบเรียลไทม์
+const sharedCarts = new Map();
 
-    <!-- Bottom Sheet 1: หมวดหมู่ทั้งหมด -->
-    <div id="cat-drawer-modal" onclick="closeOnBackdrop(event, 'cat-drawer-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
-        <div class="bg-white w-full max-w-md rounded-t-2xl p-5 animate-slide-up">
-            <div class="flex justify-between items-center pb-3 border-b border-gray-100">
-                <h3 class="text-base font-bold text-gray-900">หมวดหมู่ทั้งหมด</h3>
-                <button onclick="closeModal('cat-drawer-modal')" class="text-gray-400 p-1">✕</button>
-            </div>
-            <div id="cat-drawer-list" class="divide-y divide-gray-50 max-h-[60vh] overflow-y-auto mt-1"></div>
-        </div>
-    </div>
+// 3. Socket.io Room Isolation (แยกห้องพนักงานกับห้องลูกค้าแต่ละโต๊ะ)
+io.on('connection', (socket) => {
+    socket.on('join_table', (token) => {
+        if (typeof token === 'string' && token.length <= 64) {
+            socket.join(`table_${token}`);
+        }
+    });
 
-    <!-- Bottom Sheet 2: ปรับแต่งชามก๋วยเตี๋ยว -->
-    <div id="item-modal" onclick="closeOnBackdrop(event, 'item-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
-        <div class="bg-white w-full max-w-md rounded-t-2xl max-h-[90vh] flex flex-col animate-slide-up overflow-hidden">
-            <div class="relative h-44 bg-gray-100 shrink-0">
-                <img id="modal-item-img" src="" alt="" class="w-full h-full object-cover">
-                <button onclick="closeModal('item-modal')" class="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/50 text-white flex items-center justify-center text-lg">✕</button>
-            </div>
-            <div class="p-5 overflow-y-auto flex-1">
-                <div class="flex justify-between items-start pb-3 border-b border-gray-100">
-                    <div>
-                        <h3 id="modal-item-name" class="text-lg font-bold text-gray-900"></h3>
-                        <p class="text-xs text-gray-400 mt-0.5">เลือกตัวเลือกด้านล่างตามต้องการ</p>
-                    </div>
-                    <span id="modal-item-price" class="text-lg font-bold text-gray-900"></span>
+    socket.on('join_staff', (jwtToken) => {
+        try {
+            const decoded = jwt.verify(jwtToken, JWT_SECRET);
+            if (decoded && decoded.empId) {
+                socket.join('staff_room');
+            }
+        } catch (err) {
+            // Token ไม่ถูกต้อง ไม่อนุญาตให้เข้าห้องพนักงาน
+        }
+    });
+});
+
+// 4. Middleware ตรวจสอบ JWT Token ของพนักงาน (รองรับทุกบัญชีพนักงานที่ล็อกอินผ่าน)
+function verifyStaff() {
+    return (req, res, next) => {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบพนักงานก่อนทำรายการ' });
+        }
+        const token = authHeader.split(' ')[1];
+        try {
+            const decoded = jwt.verify(token, JWT_SECRET);
+            req.staff = decoded;
+            next();
+        } catch (err) {
+            return res.status(401).json({ error: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่' });
+        }
+    };
+}
+
+// ฟังก์ชันตรวจสอบ Session ของโต๊ะที่ยังเปิดอยู่
+async function getValidSession(connOrPool, token) {
+    if (!token || typeof token !== 'string') return null;
+    const [sessions] = await connOrPool.query(
+        `SELECT ts.*, dt.TABLENO 
+         FROM TABLE_SESSION ts 
+         JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID 
+         WHERE ts.SESSION_TOKEN = ? AND ts.ISACTIVE = 1`,
+        [token]
+    );
+    return sessions.length > 0 ? sessions[0] : null;
+}
+
+// ================= Route สแกน QR Code ประจำโต๊ะ =================
+app.get('/scan/:tableId', async (req, res) => {
+    const tableId = parseInt(req.params.tableId, 10);
+    if (isNaN(tableId)) return res.status(400).send('รหัสโต๊ะไม่ถูกต้อง');
+
+    try {
+        const [sessions] = await pool.query(
+            `SELECT SESSION_TOKEN FROM TABLE_SESSION 
+             WHERE TABLEID = ? AND ISACTIVE = 1 
+             ORDER BY SESSIONID DESC LIMIT 1`,
+            [tableId]
+        );
+        if (sessions.length === 0) {
+            return res.send(`
+                <div style="font-family:sans-serif;text-align:center;padding:50px;">
+                    <h2>⚠️ โต๊ะนี้ยังไม่เปิดให้บริการ</h2>
+                    <p>กรุณาติดต่อพนักงานเพื่อเปิดโต๊ะก่อนสแกนสั่งอาหารครับ</p>
                 </div>
-
-                <div id="modal-options" class="space-y-5 my-4"></div>
-
-                <div class="mt-4">
-                    <label class="block text-sm font-semibold text-gray-800 mb-2">เพิ่มเติม (Special Note)</label>
-                    <div class="flex flex-wrap gap-1.5 mb-2.5">
-                        <button type="button" onclick="appendNote('ไม่ใส่ผัก')" class="text-xs bg-gray-100 hover:bg-orange-50 text-gray-700 px-2.5 py-1 rounded-full border border-gray-200">+ ไม่ใส่ผัก</button>
-                        <button type="button" onclick="appendNote('ไม่ใส่ลูกชิ้น')" class="text-xs bg-gray-100 hover:bg-orange-50 text-gray-700 px-2.5 py-1 rounded-full border border-gray-200">+ ไม่ใส่ลูกชิ้น</button>
-                        <button type="button" onclick="appendNote('ไม่ใส่เครื่องใน')" class="text-xs bg-gray-100 hover:bg-orange-50 text-gray-700 px-2.5 py-1 rounded-full border border-gray-200">+ ไม่ใส่เครื่องใน</button>
-                        <button type="button" onclick="appendNote('เผ็ดน้อย')" class="text-xs bg-gray-100 hover:bg-orange-50 text-gray-700 px-2.5 py-1 rounded-full border border-gray-200">+ เผ็ดน้อย</button>
-                    </div>
-                    <input id="modal-note" type="text" maxlength="150" placeholder="ระบุข้อความเพิ่มเติมถึงครัว..." class="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-orange-500">
-                </div>
-            </div>
-
-            <div class="p-4 border-t border-gray-100 bg-white flex items-center gap-3 shrink-0">
-                <div class="flex items-center gap-3 border border-gray-200 rounded-xl px-3 py-2">
-                    <button onclick="changeQty(-1)" class="w-6 h-6 text-orange-600 font-bold text-lg leading-none">−</button>
-                    <span id="modal-qty" class="font-semibold w-5 text-center">1</span>
-                    <button onclick="changeQty(1)" class="w-6 h-6 text-orange-600 font-bold text-lg leading-none">+</button>
-                </div>
-                <button onclick="addToCart()" class="flex-1 bg-orange-600 hover:bg-orange-700 text-white py-3 rounded-xl font-semibold text-sm shadow-sm">
-                    เพิ่มลงตะกร้า
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Bottom Sheet 3: เรียกพนักงาน 2x2 -->
-    <div id="service-modal" onclick="closeOnBackdrop(event, 'service-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
-        <div class="bg-white w-full max-w-md rounded-t-3xl p-6 text-center animate-slide-up relative">
-            <button onclick="closeModal('service-modal')" class="absolute top-4 right-5 text-gray-400 text-xl">✕</button>
-            <h3 class="text-lg font-bold text-gray-900 mt-1">เรียกพนักงาน</h3>
-            <p class="text-xs text-gray-500 mt-1 mb-6">ต้องการให้พนักงานช่วยเหลือทางด้านใด?</p>
-            <div class="grid grid-cols-2 gap-3.5 pb-2">
-                <button onclick="callStaff('ขออุปกรณ์')" class="p-5 bg-white border border-gray-100 rounded-2xl shadow-sm hover:border-orange-300 active:scale-95 transition flex flex-col items-center gap-2.5">
-                    <div class="w-12 h-12 rounded-2xl bg-orange-50 flex items-center justify-center text-2xl">🥄</div>
-                    <span class="text-sm font-medium text-gray-800">ขออุปกรณ์</span>
-                </button>
-                <button onclick="callStaff('ขอเครื่องปรุง')" class="p-5 bg-white border border-gray-100 rounded-2xl shadow-sm hover:border-orange-300 active:scale-95 transition flex flex-col items-center gap-2.5">
-                    <div class="w-12 h-12 rounded-2xl bg-red-50 flex items-center justify-center text-2xl">🌶️</div>
-                    <span class="text-sm font-medium text-gray-800">ขอเครื่องปรุง</span>
-                </button>
-                <button onclick="callStaff('เติมเครื่องดื่ม')" class="p-5 bg-white border border-gray-100 rounded-2xl shadow-sm hover:border-orange-300 active:scale-95 transition flex flex-col items-center gap-2.5">
-                    <div class="w-12 h-12 rounded-2xl bg-sky-50 flex items-center justify-center text-2xl">🧊</div>
-                    <span class="text-sm font-medium text-gray-800">เติมเครื่องดื่ม</span>
-                </button>
-                <button onclick="callStaff('อื่นๆ')" class="p-5 bg-white border border-gray-100 rounded-2xl shadow-sm hover:border-orange-300 active:scale-95 transition flex flex-col items-center gap-2.5">
-                    <div class="w-12 h-12 rounded-2xl bg-amber-50 flex items-center justify-center text-2xl">🙋‍♂️</div>
-                    <span class="text-sm font-medium text-gray-800">อื่นๆ</span>
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Bottom Sheet 4: ตะกร้าสินค้าร่วมกันทั้งโต๊ะ -->
-    <div id="cart-modal" onclick="closeOnBackdrop(event, 'cart-modal')" class="hidden fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
-        <div class="bg-white w-full max-w-md rounded-t-2xl p-5 max-h-[85vh] flex flex-col animate-slide-up">
-            <div class="flex justify-between items-center pb-3 border-b border-gray-100">
-                <div>
-                    <h3 class="text-lg font-bold">ตะกร้าอาหารของโต๊ะ (แชร์ร่วมกัน)</h3>
-                    <p class="text-[11px] text-gray-400">เพื่อนร่วมโต๊ะที่สแกน QR เดียวกันจะเห็นรายการนี้พร้อมกัน</p>
-                </div>
-                <button onclick="closeModal('cart-modal')" class="text-gray-400 text-xl">✕</button>
-            </div>
-            <div id="cart-items-list" class="flex-1 overflow-y-auto py-3 divide-y divide-gray-100"></div>
-            <div class="pt-3 border-t border-gray-100">
-                <button id="btn-submit-order" onclick="submitOrder()" class="w-full bg-orange-600 hover:bg-orange-700 text-white py-3.5 rounded-xl font-semibold shadow-md">
-                    ยืนยันสั่งอาหารเข้าครัวทั้งหมด
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Full Modal 5: รายการที่สั่ง & บิลค่าอาหาร -->
-    <div id="history-modal" class="hidden fixed inset-0 bg-white z-50 max-w-md mx-auto flex flex-col">
-        <div class="flex items-center justify-between px-4 py-3.5 border-b border-gray-100">
-            <button onclick="closeModal('history-modal')" class="text-gray-600 text-xl p-1">✕</button>
-            <div class="text-center">
-                <h3 class="text-base font-bold text-gray-900">รายการที่สั่ง</h3>
-                <p id="history-time" class="text-[11px] text-gray-400">อัปเดตเรียลไทม์</p>
-            </div>
-            <div class="w-7"></div>
-        </div>
-
-        <div id="history-list" class="flex-1 overflow-y-auto px-4 py-3 divide-y divide-gray-100"></div>
-
-        <div class="p-4 border-t border-gray-100 bg-white space-y-3">
-            <div class="flex justify-between items-center">
-                <span id="bill-item-count" class="text-sm font-semibold text-gray-700">0 รายการ</span>
-                <span id="bill-grand-total" class="text-lg font-bold text-gray-900">฿0.00</span>
-            </div>
-            <button onclick="requestBill()" class="w-full border border-orange-500 text-orange-600 hover:bg-orange-50 py-3 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition">
-                <span>🧾 บิลค่าอาหาร / เรียกเช็คบิล</span>
-            </button>
-        </div>
-    </div>
-
-    <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 bg-gray-900/90 text-white text-xs px-4 py-2.5 rounded-full shadow-lg z-50 whitespace-nowrap"></div>
-
-    <script>
-        const urlParams = new URLSearchParams(window.location.search);
-        const token = urlParams.get('token');
-        const socket = io();
-
-        function escapeHTML(str) {
-            if (str === null || str === undefined) return '';
-            return String(str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
+            `);
         }
+        res.redirect(`/?token=${sessions[0].SESSION_TOKEN}`);
+    } catch (err) {
+        res.status(500).send('เกิดข้อผิดพลาดในระบบ');
+    }
+});
 
-        function joinTableRoom() {
-            if (token) {
-                socket.emit('join_table', token);
+// ================= API ฝั่งลูกค้า =================
+app.get('/api/customer/init/:token', async (req, res) => {
+    try {
+        const session = await getValidSession(pool, req.params.token);
+        if (!session) return res.status(404).json({ error: 'ไม่พบรอบการเปิดโต๊ะ หรือเช็คบิลไปแล้ว' });
+
+        const [categories] = await pool.query('SELECT * FROM CATEGORY');
+        const [menuItems] = await pool.query('SELECT * FROM MENU_ITEM');
+        const [optionGroups] = await pool.query('SELECT * FROM OPTION_GROUP');
+        const [optionChoices] = await pool.query('SELECT * FROM OPTION_CHOICE');
+        const [guests] = await pool.query('SELECT * FROM SESSION_GUEST WHERE SESSIONID = ?', [session.SESSIONID]);
+
+        const [orders] = await pool.query('SELECT * FROM ORDERS WHERE SESSIONID = ? ORDER BY ORDERTIME DESC', [session.SESSIONID]);
+        for (let ord of orders) {
+            const [items] = await pool.query(
+                `SELECT oi.*, mi.ITEMNAME, sg.GUESTNAME 
+                 FROM ORDER_ITEM oi 
+                 JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID 
+                 LEFT JOIN SESSION_GUEST sg ON oi.GUESTID = sg.GUESTID
+                 WHERE oi.ORDERID = ?`,
+                [ord.ORDERID]
+            );
+            for (let item of items) {
+                const [opts] = await pool.query(
+                    `SELECT oc.CHOICENAME, oc.EXTRAPRICE FROM ORDER_ITEM_OPTION oio 
+                     JOIN OPTION_CHOICE oc ON oio.CHOICEID = oc.CHOICEID WHERE oio.ORDERITEMID = ?`,
+                    [item.ORDERITEMID]
+                );
+                item.options = opts;
             }
+            ord.items = items;
         }
 
-        joinTableRoom();
-        socket.on('connect', joinTableRoom);
+        const cart = sharedCarts.get(req.params.token) || [];
+        res.json({ session, categories, menuItems, optionGroups, optionChoices, guests, orders, cart });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถโหลดข้อมูลเมนูได้' });
+    }
+});
 
-        const foodImages = {
-            1: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=400&q=80',
-            2: 'https://images.unsplash.com/photo-1555126634-323283e090fa?auto=format&fit=crop&w=400&q=80',
-            3: 'https://images.unsplash.com/photo-1582878826629-29b7ad1cdc43?auto=format&fit=crop&w=400&q=80',
-            4: 'https://images.unsplash.com/photo-1617093727343-374698b1b08d?auto=format&fit=crop&w=400&q=80',
-            5: 'https://images.unsplash.com/photo-1562967914-608f82629710?auto=format&fit=crop&w=400&q=80',
-            6: 'https://images.unsplash.com/photo-1604908176997-125f25cc6f3d?auto=format&fit=crop&w=400&q=80',
-            7: 'https://images.unsplash.com/photo-1626804475297-41608ea09aeb?auto=format&fit=crop&w=400&q=80',
-            8: 'https://images.unsplash.com/photo-1541696432-82c6da8ce7bf?auto=format&fit=crop&w=400&q=80',
-            9: 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=400&q=80',
-            10: 'https://images.unsplash.com/photo-1563805042-7684c019e1cb?auto=format&fit=crop&w=400&q=80',
-            11: 'https://images.unsplash.com/photo-1556679343-c7306c1976bc?auto=format&fit=crop&w=400&q=80',
-            12: 'https://images.unsplash.com/photo-1544145945-f90425340c7e?auto=format&fit=crop&w=400&q=80',
-            13: 'https://images.unsplash.com/photo-1548839140-29a749e1cf4d?auto=format&fit=crop&w=400&q=80'
-        };
-        const defaultFoodImg = 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=400&q=80';
+// ลงทะเบียนชื่อผู้สั่ง (SESSION_GUEST)
+app.post('/api/customer/guest', async (req, res) => {
+    const { token, guestName } = req.body;
+    const cleanName = typeof guestName === 'string' ? guestName.trim().slice(0, 30) : '';
+    if (!cleanName) return res.status(400).json({ error: 'กรุณากรอกชื่อเล่นของคุณ' });
 
-        let state = { session: null, categories: [], menuItems: [], optionGroups: [], optionChoices: [], orders: [], cart: [] };
-        let currentItem = null, currentQty = 1, activeCatId = null;
-        let currentGuest = JSON.parse(localStorage.getItem(`guest_${token}`) || 'null');
+    try {
+        const session = await getValidSession(pool, token);
+        if (!session) return res.status(404).json({ error: 'ไม่พบรอบโต๊ะ' });
 
-        function showToast(msg) {
-            const t = document.getElementById('toast');
-            t.textContent = msg;
-            t.classList.remove('hidden');
-            setTimeout(() => t.classList.add('hidden'), 2500);
-        }
+        const [result] = await pool.query(
+            'INSERT INTO SESSION_GUEST (SESSIONID, GUESTNAME) VALUES (?, ?)',
+            [session.SESSIONID, cleanName]
+        );
+        const guest = { GUESTID: result.insertId, SESSIONID: session.SESSIONID, GUESTNAME: cleanName };
+        io.to(`table_${token}`).emit('guest_joined', guest);
+        res.json({ success: true, guest });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถบันทึกชื่อผู้สั่งได้' });
+    }
+});
 
-        async function shareTableLink() {
-            const shareUrl = window.location.href;
-            const shareData = {
-                title: 'สั่งอาหารร่วมกัน - Smart Boat Noodle',
-                text: `มาช่วยกันเลือกเมนูอาหารของ ${state.session?.TABLENO || 'โต๊ะเรา'} กัน!`,
-                url: shareUrl
-            };
+// เพิ่มรายการลงตะกร้าร่วมกันทั้งโต๊ะ (Shared Cart)
+app.post('/api/customer/cart/add', async (req, res) => {
+    const { token, item } = req.body;
+    const session = await getValidSession(pool, token);
+    if (!session) return res.status(404).json({ error: 'ไม่พบรอบโต๊ะ' });
 
-            if (navigator.share) {
-                try {
-                    await navigator.share(shareData);
-                    return;
-                } catch (err) {}
+    const cart = sharedCarts.get(token) || [];
+    cart.push({
+        cartItemId: crypto.randomBytes(6).toString('hex'),
+        itemId: parseInt(item.itemId, 10),
+        name: String(item.name || '').slice(0, 100),
+        img: String(item.img || ''),
+        quantity: Math.max(1, Math.min(50, parseInt(item.quantity, 10) || 1)),
+        unitPrice: Number(item.unitPrice) || 0,
+        choiceIds: Array.isArray(item.choiceIds) ? item.choiceIds : [],
+        choiceNames: Array.isArray(item.choiceNames) ? item.choiceNames : [],
+        specialNote: String(item.specialNote || '').slice(0, 150),
+        guestId: item.guestId ? parseInt(item.guestId, 10) : null,
+        guestName: String(item.guestName || 'ไม่ระบุชื่อ').slice(0, 30)
+    });
+    sharedCarts.set(token, cart);
+
+    io.to(`table_${token}`).emit('cart_updated', cart);
+    res.json({ success: true, cart });
+});
+
+// ลบรายการออกจากตะกร้าร่วมกันทั้งโต๊ะ
+app.post('/api/customer/cart/remove', async (req, res) => {
+    const { token, cartItemId } = req.body;
+    const cart = sharedCarts.get(token) || [];
+    const updated = cart.filter(i => i.cartItemId !== cartItemId);
+    sharedCarts.set(token, updated);
+
+    io.to(`table_${token}`).emit('cart_updated', updated);
+    res.json({ success: true, cart: updated });
+});
+
+// สั่งอาหาร (คำนวณราคาใหม่ทั้งหมดจาก DB ฝั่ง Server + เช็ค ISAVAILABLE + บันทึก GUESTID)
+app.post('/api/customer/orders', orderLimiter, async (req, res) => {
+    const { token } = req.body;
+    const items = sharedCarts.get(token) || req.body.items || [];
+
+    if (!Array.isArray(items) || items.length === 0 || items.length > 30) {
+        return res.status(400).json({ error: 'รายการอาหารไม่ถูกต้อง' });
+    }
+
+    const conn = await pool.getConnection();
+    try {
+        await conn.beginTransaction();
+        const session = await getValidSession(conn, token);
+        if (!session) throw new Error('โต๊ะถูกปิดไปแล้ว');
+
+        const [orderResult] = await conn.query('INSERT INTO ORDERS (SESSIONID, ORDERSTATUS) VALUES (?, "PENDING")', [session.SESSIONID]);
+        const orderId = orderResult.insertId;
+
+        for (const item of items) {
+            const itemId = parseInt(item.itemId, 10);
+            const qty = parseInt(item.quantity, 10);
+            if (isNaN(itemId) || isNaN(qty) || qty < 1 || qty > 50) {
+                throw new Error('จำนวนสินค้าไม่ถูกต้อง (ต้องอยู่ระหว่าง 1-50)');
             }
 
-            try {
-                await navigator.clipboard.writeText(shareUrl);
-                showToast('📋 คัดลอกลิงก์โต๊ะแล้ว! ส่งให้เพื่อนในแชทได้เลย');
-            } catch (err) {
-                prompt('คัดลอกลิงก์ด้านล่างส่งให้เพื่อนร่วมโต๊ะ:', shareUrl);
-            }
-        }
+            // ดึงราคาจริงและสถานะสินค้าจาก DB
+            const [menuRows] = await conn.query('SELECT ITEMID, ITEMNAME, BASEPRICE, ISAVAILABLE FROM MENU_ITEM WHERE ITEMID = ?', [itemId]);
+            if (menuRows.length === 0) throw new Error('ไม่พบรายการอาหารในระบบ');
+            if (menuRows[0].ISAVAILABLE != 1) throw new Error(`เมนู "${menuRows[0].ITEMNAME}" สินค้าหมดชั่วคราว`);
 
-        async function loadData() {
-            if (!token) {
-                document.body.innerHTML = '<div class="p-10 text-center"><h2 class="text-lg font-bold mb-2">⚠️ กรุณาสแกน QR Code จากโต๊ะอาหาร</h2><p class="text-sm text-gray-500">ไม่พบรหัส Token ของรอบโต๊ะ</p></div>';
-                return;
-            }
-            const res = await fetch(`/api/customer/init/${encodeURIComponent(token)}`);
-            if (!res.ok) {
-                document.body.innerHTML = '<div class="p-10 text-center"><h2 class="text-lg font-bold text-red-600 mb-2">โต๊ะนี้ปิดให้บริการแล้ว หรือหมดเวลาใช้งาน</h2><p class="text-sm text-gray-500">กรุณาติดต่อพนักงานครับ</p></div>';
-                return;
-            }
-            const data = await res.json();
-            Object.assign(state, data);
-            if (!activeCatId && state.categories.length > 0) activeCatId = state.categories[0].CATID;
-            document.getElementById('table-badge').textContent = `${state.session.TABLENO} #${state.session.SESSIONID}`;
+            let calculatedUnitPrice = Number(menuRows[0].BASEPRICE);
+            const validChoiceIds = [];
 
-            // ตรวจสอบว่าลูกค้าเครื่องนี้กรอกชื่อเล่นแล้วหรือยัง
-            if (currentGuest && currentGuest.SESSIONID === state.session.SESSIONID) {
-                document.getElementById('guest-name-badge').textContent = currentGuest.GUESTNAME;
-            } else {
-                currentGuest = null;
-                openModal('guest-modal');
-            }
-
-            renderCategories();
-            renderMenu();
-            updateCartUI();
-            renderHistory();
-        }
-
-        async function registerGuest(e) {
-            e.preventDefault();
-            const guestName = document.getElementById('guest-name-input').value.trim();
-            if (!guestName) return;
-
-            const res = await fetch('/api/customer/guest', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token, guestName })
-            });
-            const data = await res.json();
-            if (!res.ok) return alert(data.error);
-
-            currentGuest = data.guest;
-            localStorage.setItem(`guest_${token}`, JSON.stringify(currentGuest));
-            document.getElementById('guest-name-badge').textContent = currentGuest.GUESTNAME;
-            closeModal('guest-modal');
-            showToast(`สวัสดีคุณ ${currentGuest.GUESTNAME}! เลือกสั่งอาหารได้เลย`);
-        }
-
-        function renderCategories() {
-            const tabs = document.getElementById('category-tabs');
-            const drawer = document.getElementById('cat-drawer-list');
-
-            tabs.innerHTML = state.categories.map(c => `
-                <button onclick="selectCategory(${c.CATID})" id="tab-${c.CATID}" class="py-3 whitespace-nowrap transition ${activeCatId === c.CATID ? 'tab-active' : 'text-gray-500'}">
-                    ${escapeHTML(c.CATNAME)}
-                </button>
-            `).join('');
-
-            drawer.innerHTML = state.categories.map(c => `
-                <button onclick="selectCategory(${c.CATID}); closeModal('cat-drawer-modal');" class="w-full text-left py-3.5 px-1 text-sm font-medium text-gray-800 hover:text-orange-600 flex justify-between items-center">
-                    <span>${escapeHTML(c.CATNAME)}</span>
-                    <span class="text-xs text-gray-400">${state.menuItems.filter(m => m.CATID === c.CATID).length} รายการ</span>
-                </button>
-            `).join('');
-        }
-
-        function selectCategory(catId) {
-            activeCatId = catId;
-            renderCategories();
-            const el = document.getElementById(`cat-${catId}`);
-            if (el) {
-                const y = el.getBoundingClientRect().top + window.scrollY - 110;
-                window.scrollTo({ top: y, behavior: 'smooth' });
-            }
-        }
-
-        function toggleSearch() {
-            const box = document.getElementById('search-bar-box');
-            const input = document.getElementById('search-input');
-            box.classList.toggle('hidden');
-            if (!box.classList.contains('hidden')) input.focus();
-            else { input.value = ''; renderMenu(); }
-        }
-
-        function filterMenu() {
-            renderMenu(document.getElementById('search-input').value.trim().toLowerCase());
-        }
-
-        function renderMenu(keyword = '') {
-            const container = document.getElementById('menu-container');
-            container.innerHTML = state.categories.map(c => {
-                const items = state.menuItems.filter(m => m.CATID === c.CATID && m.ITEMNAME.toLowerCase().includes(keyword));
-                if (items.length === 0) return '';
-                return `
-                    <section id="cat-${c.CATID}">
-                        <h2 class="text-lg font-bold text-gray-900 mb-3">${escapeHTML(c.CATNAME)}</h2>
-                        <div class="divide-y divide-gray-100">
-                            ${items.map(item => {
-                                const imgSrc = escapeHTML(item.IMAGE_URL || foodImages[item.ITEMID] || defaultFoodImg);
-                                const safeName = escapeHTML(item.ITEMNAME);
-                                const isAvail = item.ISAVAILABLE == 1;
-                                return `
-                                    <div onclick="${isAvail ? `openItemModal(${item.ITEMID})` : ''}" class="py-3.5 flex gap-3.5 items-start ${isAvail ? 'cursor-pointer active:bg-gray-50' : 'opacity-50'}">
-                                        <img src="${imgSrc}" alt="${safeName}" class="w-24 h-24 rounded-xl object-cover bg-gray-100 shrink-0 border border-gray-100">
-                                        <div class="flex-1 min-w-0 pt-0.5">
-                                            <h3 class="font-medium text-gray-900 text-base leading-snug">${safeName}</h3>
-                                            <p class="text-sm text-gray-700 font-medium mt-1">฿${Number(item.BASEPRICE).toFixed(2)}</p>
-                                            ${!isAvail ? '<span class="inline-block mt-1 text-[11px] bg-gray-200 text-gray-600 px-2 py-0.5 rounded">สินค้าหมด</span>' : ''}
-                                        </div>
-                                    </div>
-                                `;
-                            }).join('')}
-                        </div>
-                    </section>
-                `;
-            }).join('');
-        }
-
-        function openItemModal(itemId) {
-            if (!currentGuest) {
-                openModal('guest-modal');
-                return;
-            }
-            currentItem = state.menuItems.find(m => m.ITEMID === itemId);
-            currentQty = 1;
-            document.getElementById('modal-item-img').src = currentItem.IMAGE_URL || foodImages[currentItem.ITEMID] || defaultFoodImg;
-            document.getElementById('modal-item-name').textContent = currentItem.ITEMNAME;
-            document.getElementById('modal-item-price').textContent = `฿${Number(currentItem.BASEPRICE).toFixed(2)}`;
-            document.getElementById('modal-qty').textContent = 1;
-            document.getElementById('modal-note').value = '';
-
-            const optDiv = document.getElementById('modal-options');
-            if (currentItem.CATID === 1) {
-                optDiv.innerHTML = state.optionGroups.map(g => {
-                    const choices = state.optionChoices.filter(ch => ch.GROUPID === g.GROUPID);
-                    const isMulti = g.GROUPID === 3;
-                    return `
-                        <div>
-                            <div class="flex justify-between items-center mb-2">
-                                <p class="text-sm font-semibold text-gray-800">${escapeHTML(g.GROUPNAME)}</p>
-                                <span class="text-[11px] text-gray-400">${isMulti ? 'เลือกได้หลายข้อ' : 'เลือก 1 ข้อ'}</span>
-                            </div>
-                            <div class="divide-y divide-gray-100 border border-gray-100 rounded-xl px-3">
-                                ${choices.map((ch, idx) => `
-                                    <label class="flex items-center justify-between text-sm py-3 cursor-pointer">
-                                        <span class="flex items-center gap-2.5">
-                                            <input type="${isMulti ? 'checkbox' : 'radio'}" name="grp-${g.GROUPID}" value="${ch.CHOICEID}" ${!isMulti && idx===0 ? 'checked' : ''} class="accent-orange-600 w-4 h-4">
-                                            <span class="text-gray-700">${escapeHTML(ch.CHOICENAME)}</span>
-                                        </span>
-                                        <span class="text-xs text-gray-400">${Number(ch.EXTRAPRICE) > 0 ? '+฿'+Number(ch.EXTRAPRICE).toFixed(0) : ''}</span>
-                                    </label>
-                                `).join('')}
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-            } else {
-                optDiv.innerHTML = '';
-            }
-            openModal('item-modal');
-        }
-
-        function appendNote(text) {
-            const input = document.getElementById('modal-note');
-            input.value = input.value ? `${input.value}, ${text}` : text;
-        }
-
-        function changeQty(delta) {
-            currentQty = Math.max(1, Math.min(50, currentQty + delta));
-            document.getElementById('modal-qty').textContent = currentQty;
-        }
-
-        async function addToCart() {
-            const checked = Array.from(document.querySelectorAll('#modal-options input:checked')).map(el => Number(el.value));
-            let extra = 0, choiceNames = [];
-            checked.forEach(cid => {
-                const ch = state.optionChoices.find(c => c.CHOICEID === cid);
-                if (ch) { extra += Number(ch.EXTRAPRICE); choiceNames.push(ch.CHOICENAME); }
-            });
-
-            const newItem = {
-                itemId: currentItem.ITEMID,
-                name: currentItem.ITEMNAME,
-                img: currentItem.IMAGE_URL || foodImages[currentItem.ITEMID] || defaultFoodImg,
-                quantity: currentQty,
-                unitPrice: Number(currentItem.BASEPRICE) + extra,
-                choiceIds: checked,
-                choiceNames,
-                specialNote: document.getElementById('modal-note').value.trim(),
-                guestId: currentGuest ? currentGuest.GUESTID : null,
-                guestName: currentGuest ? currentGuest.GUESTNAME : 'ไม่ระบุชื่อ'
-            };
-
-            const res = await fetch('/api/customer/cart/add', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token, item: newItem })
-            });
-            const data = await res.json();
-            if (res.ok) {
-                state.cart = data.cart;
-                closeModal('item-modal');
-                updateCartUI();
-                showToast(`เพิ่ม ${currentItem.ITEMNAME} ลงตะกร้าโต๊ะแล้ว`);
-            }
-        }
-
-        function updateCartUI() {
-            const bar = document.getElementById('cart-bar');
-            if (state.cart.length === 0) {
-                bar.classList.add('hidden');
-                closeModal('cart-modal');
-                return;
-            }
-            bar.classList.remove('hidden');
-            const totalQty = state.cart.reduce((s, i) => s + i.quantity, 0);
-            const totalAmt = state.cart.reduce((s, i) => s + (i.quantity * i.unitPrice), 0);
-            document.getElementById('cart-count').textContent = totalQty;
-            document.getElementById('cart-total').textContent = `฿${totalAmt.toFixed(2)}`;
-
-            document.getElementById('cart-items-list').innerHTML = state.cart.map((item) => `
-                <div class="py-3 flex gap-3 items-start">
-                    <img src="${escapeHTML(item.img)}" class="w-14 h-14 rounded-lg object-cover bg-gray-100 shrink-0">
-                    <div class="flex-1 min-w-0">
-                        <div class="flex justify-between items-start">
-                            <div>
-                                <p class="font-medium text-sm text-gray-900">${escapeHTML(item.name)}</p>
-                                <span class="inline-block text-[10px] bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded font-medium">👤 สั่งโดย: ${escapeHTML(item.guestName)}</span>
-                            </div>
-                            <p class="font-semibold text-sm">฿${(item.quantity * item.unitPrice).toFixed(2)}</p>
-                        </div>
-                        ${item.choiceNames.length ? `<p class="text-xs text-gray-500 mt-1">${item.choiceNames.map(escapeHTML).join(' • ')}</p>` : ''}
-                        ${item.specialNote ? `<p class="text-xs text-orange-600 mt-0.5">เพิ่มเติม: ${escapeHTML(item.specialNote)}</p>` : ''}
-                        <div class="flex justify-between items-center mt-2">
-                            <span class="text-xs font-semibold text-gray-700">x ${item.quantity}</span>
-                            <button onclick="removeCart('${escapeHTML(item.cartItemId)}')" class="text-xs text-red-500">ลบรายการ</button>
-                        </div>
-                    </div>
-                </div>
-            `).join('');
-        }
-
-        async function removeCart(cartItemId) {
-            const res = await fetch('/api/customer/cart/remove', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token, cartItemId })
-            });
-            const data = await res.json();
-            if (res.ok) {
-                state.cart = data.cart;
-                updateCartUI();
-            }
-        }
-
-        async function submitOrder() {
-            const btn = document.getElementById('btn-submit-order');
-            btn.disabled = true; btn.textContent = 'กำลังส่งออเดอร์...';
-            try {
-                const res = await fetch('/api/customer/orders', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ token })
-                });
-                const data = await res.json();
-                if (!res.ok) {
-                    alert(data.error || 'ไม่สามารถสั่งอาหารได้');
-                    return;
-                }
-
-                state.cart = [];
-                updateCartUI();
-                closeModal('cart-modal');
-                await loadData();
-                openModal('history-modal');
-                showToast('ส่งออเดอร์เข้าครัวเรียบร้อยแล้ว!');
-            } catch (err) {
-                alert('เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์');
-            } finally {
-                btn.disabled = false; btn.textContent = 'ยืนยันสั่งอาหารเข้าครัวทั้งหมด';
-            }
-        }
-
-        async function callStaff(reqType) {
-            const res = await fetch('/api/customer/service-request', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token, reqType })
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                alert(data.error || 'ไม่สามารถส่งคำขอได้');
-                return;
-            }
-            closeModal('service-modal');
-            showToast(`แจ้งพนักงานเรื่อง "${reqType}" แล้ว`);
-        }
-
-        async function requestBill() {
-            await callStaff('เรียกเช็คบิล');
-            closeModal('history-modal');
-        }
-
-        function renderHistory() {
-            const list = document.getElementById('history-list');
-            let grandTotal = 0, totalItems = 0;
-            const statusMap = { PENDING: 'รอรับออเดอร์', COOKING: 'กำลังปรุง', SERVED: 'เสิร์ฟแล้ว', CANCELLED: 'ยกเลิกแล้ว' };
-
-            if (state.orders.length > 0) document.getElementById('order-dot').classList.remove('hidden');
-            const now = new Date();
-            document.getElementById('history-time').textContent = `ข้อมูล ณ เวลา ${now.getHours().toString().padStart(2,'0')}:${now.getMinutes().toString().padStart(2,'0')}`;
-
-            const allItems = [];
-            state.orders.forEach(ord => {
-                ord.items.forEach(it => {
-                    if (ord.ORDERSTATUS !== 'CANCELLED') {
-                        grandTotal += it.QUANTITY * Number(it.UNITPRICE);
-                        totalItems += it.QUANTITY;
+            // ดึงราคาตัวเลือกเสริม (ท็อปปิ้ง/เส้น/เนื้อ) จาก DB จริง
+            if (Array.isArray(item.choiceIds) && item.choiceIds.length > 0) {
+                const cleanIds = [...new Set(item.choiceIds.map(id => parseInt(id, 10)).filter(id => !isNaN(id)))];
+                if (cleanIds.length > 0) {
+                    const [choiceRows] = await conn.query(
+                        `SELECT CHOICEID, EXTRAPRICE FROM OPTION_CHOICE WHERE CHOICEID IN (?)`,
+                        [cleanIds]
+                    );
+                    for (const ch of choiceRows) {
+                        calculatedUnitPrice += Number(ch.EXTRAPRICE);
+                        validChoiceIds.push(ch.CHOICEID);
                     }
-                    allItems.push({ ...it, status: ord.ORDERSTATUS });
-                });
-            });
+                }
+            }
 
-            list.innerHTML = allItems.map(it => {
-                const imgSrc = foodImages[it.ITEMID] || defaultFoodImg;
-                return `
-                    <div class="py-3.5 flex gap-3 items-start ${it.status === 'CANCELLED' ? 'opacity-50' : ''}">
-                        <img src="${imgSrc}" class="w-16 h-16 rounded-xl object-cover bg-gray-100 shrink-0">
-                        <div class="flex-1 min-w-0">
-                            <div class="flex justify-between items-start">
-                                <div>
-                                    <h4 class="font-semibold text-sm text-gray-900">${escapeHTML(it.ITEMNAME)}</h4>
-                                    ${it.GUESTNAME ? `<span class="inline-block text-[10px] bg-orange-50 text-orange-700 border border-orange-200 px-1.5 py-0.5 rounded font-medium mt-0.5">👤 ${escapeHTML(it.GUESTNAME)}</span>` : ''}
-                                </div>
-                                <span class="font-semibold text-sm text-gray-900">฿${(it.QUANTITY * Number(it.UNITPRICE)).toFixed(2)}</span>
-                            </div>
-                            <div class="text-xs text-gray-500 mt-1 space-y-0.5">
-                                ${it.options.map(o => `<p>• ${escapeHTML(o.CHOICENAME)}</p>`).join('')}
-                                ${it.SPECIALNOTE ? `<p class="text-gray-600">เพิ่มเติม : ${escapeHTML(it.SPECIALNOTE)}</p>` : ''}
-                            </div>
-                            <div class="flex justify-between items-center mt-2">
-                                <span class="text-xs font-bold text-gray-800">x ${it.QUANTITY}</span>
-                                <span class="text-[11px] px-2 py-0.5 rounded-full ${it.status === 'SERVED' ? 'bg-emerald-50 text-emerald-600' : 'bg-orange-50 text-orange-600'}">
-                                    ${statusMap[it.status] || escapeHTML(it.status)}
-                                </span>
-                            </div>
-                        </div>
-                    </div>
-                `;
-            }).join('') || '<div class="text-center text-gray-400 py-16 text-sm">ยังไม่มีรายการอาหารที่สั่ง</div>';
+            // ตรวจสอบ GUESTID ว่ามีอยู่ใน Session นี้จริง
+            let validGuestId = null;
+            if (item.guestId) {
+                const [gRows] = await conn.query(
+                    'SELECT GUESTID FROM SESSION_GUEST WHERE GUESTID = ? AND SESSIONID = ?',
+                    [parseInt(item.guestId, 10), session.SESSIONID]
+                );
+                if (gRows.length > 0) validGuestId = gRows[0].GUESTID;
+            }
 
-            document.getElementById('bill-item-count').textContent = `${totalItems} รายการ`;
-            document.getElementById('bill-grand-total').textContent = `฿${grandTotal.toFixed(2)}`;
+            const cleanNote = typeof item.specialNote === 'string' ? item.specialNote.trim().slice(0, 150) : '';
+
+            const [itemResult] = await conn.query(
+                'INSERT INTO ORDER_ITEM (ORDERID, ITEMID, GUESTID, QUANTITY, UNITPRICE, SPECIALNOTE) VALUES (?, ?, ?, ?, ?, ?)',
+                [orderId, itemId, validGuestId, qty, calculatedUnitPrice, cleanNote]
+            );
+
+            for (const choiceId of validChoiceIds) {
+                await conn.query('INSERT INTO ORDER_ITEM_OPTION (ORDERITEMID, CHOICEID) VALUES (?, ?)', [itemResult.insertId, choiceId]);
+            }
         }
 
-        function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
-        function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
-        function closeOnBackdrop(e, id) { if (e.target.id === id) closeModal(id); }
+        await conn.commit();
 
-        // อัปเดตตะกร้าร่วมกันแบบเรียลไทม์เมื่อเพื่อนร่วมโต๊ะกดเพิ่ม/ลบเมนู
-        socket.on('cart_updated', (updatedCart) => {
-            state.cart = updatedCart;
-            updateCartUI();
-        });
+        sharedCarts.delete(token);
+        io.to(`table_${token}`).emit('cart_updated', []);
+        io.to('staff_room').emit('staff_update', { type: 'NEW_ORDER', orderId });
+        io.to(`table_${token}`).emit('order_status_changed', { orderId, status: 'PENDING' });
+        res.json({ success: true, orderId });
+    } catch (err) {
+        await conn.rollback();
+        res.status(400).json({ error: err.message });
+    } finally {
+        conn.release();
+    }
+});
 
-        socket.on('guest_joined', (guest) => {
-            if (!currentGuest || guest.GUESTID !== currentGuest.GUESTID) {
-                showToast(`👋 ${guest.GUESTNAME} เข้าร่วมโต๊ะแล้ว`);
+app.post('/api/customer/service-request', orderLimiter, async (req, res) => {
+    const { token, reqType } = req.body;
+    const allowedReqTypes = ['ขออุปกรณ์', 'ขอเครื่องปรุง', 'เติมเครื่องดื่ม', 'เรียกเช็คบิล', 'อื่นๆ'];
+    if (!allowedReqTypes.includes(reqType)) {
+        return res.status(400).json({ error: 'ประเภทคำขอไม่ถูกต้อง' });
+    }
+
+    try {
+        const session = await getValidSession(pool, token);
+        if (!session) return res.status(400).json({ error: 'ไม่พบรอบโต๊ะ' });
+
+        await pool.query('INSERT INTO SERVICE_REQUEST (SESSIONID, REQTYPE, STATUS) VALUES (?, ?, "PENDING")', [session.SESSIONID, reqType]);
+        io.to('staff_room').emit('staff_update', { type: 'SERVICE_REQUEST' });
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถส่งคำขอได้' });
+    }
+});
+
+// ================= API ล็อกอินพนักงาน (bcrypt + JWT) =================
+app.post('/api/staff/login', async (req, res) => {
+    const { username, password } = req.body;
+    if (!username || !password) return res.status(400).json({ error: 'กรุณากรอกข้อมูลให้ครบถ้วน' });
+
+    try {
+        const [rows] = await pool.query(
+            `SELECT e.EMPID, e.FIRSTNAME, e.LASTNAME, e.ROLE, l.TOKEN, l.PASSWORD 
+             FROM LOGIN l 
+             JOIN EMPLOYEE e ON l.TOKEN = e.TOKEN 
+             WHERE l.USERNAME = ?`,
+            [username.trim()]
+        );
+        if (rows.length === 0) {
+            return res.status(401).json({ error: 'ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง' });
+        }
+
+        const user = rows[0];
+        let isMatch = false;
+
+        if (user.PASSWORD.startsWith('$2a$') || user.PASSWORD.startsWith('$2b$')) {
+            isMatch = await bcrypt.compare(password, user.PASSWORD);
+        } else {
+            if (password === user.PASSWORD) {
+                isMatch = true;
+                const hashed = await bcrypt.hash(password, 10);
+                await pool.query('UPDATE LOGIN SET PASSWORD = ? WHERE TOKEN = ?', [hashed, user.TOKEN]);
+            }
+        }
+
+        if (!isMatch) {
+            return res.status(401).json({ error: 'ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง' });
+        }
+
+        const payload = {
+            empId: user.EMPID,
+            firstName: user.FIRSTNAME,
+            lastName: user.LASTNAME,
+            role: user.ROLE
+        };
+        const jwtToken = jwt.sign(payload, JWT_SECRET, { expiresIn: '12h' });
+
+        res.json({
+            success: true,
+            token: jwtToken,
+            employee: {
+                EMPID: user.EMPID,
+                FIRSTNAME: user.FIRSTNAME,
+                LASTNAME: user.LASTNAME,
+                ROLE: user.ROLE
             }
         });
+    } catch (err) {
+        res.status(500).json({ error: 'เกิดข้อผิดพลาดในการเข้าสู่ระบบ' });
+    }
+});
 
-        socket.on('order_status_changed', loadData);
-        socket.on('session_closed', loadData);
-        loadData();
-    </script>
-</body>
-</html>
+// ================= API ฝั่งพนักงานและห้องครัว (Protected by JWT) =================
+app.get('/api/staff/dashboard', verifyStaff(), async (req, res) => {
+    try {
+        const [tables] = await pool.query(`
+            SELECT dt.*, ts.SESSIONID, ts.SESSION_TOKEN, ts.OPENED_AT 
+            FROM DINING_TABLE dt 
+            LEFT JOIN TABLE_SESSION ts ON dt.TABLEID = ts.TABLEID AND ts.ISACTIVE = 1
+            ORDER BY dt.TABLEID ASC
+        `);
+
+        for (let t of tables) {
+            if (t.SESSIONID) {
+                const [sumRes] = await pool.query(`
+                    SELECT COALESCE(SUM(oi.QUANTITY * oi.UNITPRICE), 0) AS totalAmount
+                    FROM ORDERS o JOIN ORDER_ITEM oi ON o.ORDERID = oi.ORDERID
+                    WHERE o.SESSIONID = ? AND o.ORDERSTATUS != 'CANCELLED'
+                `, [t.SESSIONID]);
+                t.totalAmount = Number(sumRes[0].totalAmount);
+            } else {
+                t.totalAmount = 0;
+            }
+        }
+
+        const [orders] = await pool.query(`
+            SELECT o.*, dt.TABLENO, e.FIRSTNAME AS EMP_NAME
+            FROM ORDERS o
+            JOIN TABLE_SESSION ts ON o.SESSIONID = ts.SESSIONID
+            JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID
+            LEFT JOIN EMPLOYEE e ON o.EMPID = e.EMPID
+            WHERE ts.ISACTIVE = 1
+            ORDER BY FIELD(o.ORDERSTATUS, 'PENDING', 'COOKING', 'SERVED', 'CANCELLED'), o.ORDERTIME ASC
+        `);
+
+        for (let ord of orders) {
+            const [items] = await pool.query(`
+                SELECT oi.*, mi.ITEMNAME, sg.GUESTNAME 
+                FROM ORDER_ITEM oi
+                JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID 
+                LEFT JOIN SESSION_GUEST sg ON oi.GUESTID = sg.GUESTID
+                WHERE oi.ORDERID = ?
+            `, [ord.ORDERID]);
+            for (let item of items) {
+                const [opts] = await pool.query(`
+                    SELECT oc.CHOICENAME FROM ORDER_ITEM_OPTION oio
+                    JOIN OPTION_CHOICE oc ON oio.CHOICEID = oc.CHOICEID WHERE oio.ORDERITEMID = ?
+                `, [item.ORDERITEMID]);
+                item.options = opts.map(o => o.CHOICENAME);
+            }
+            ord.items = items;
+        }
+
+        const [requests] = await pool.query(`
+            SELECT sr.*, dt.TABLENO FROM SERVICE_REQUEST sr
+            JOIN TABLE_SESSION ts ON sr.SESSIONID = ts.SESSIONID
+            JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID
+            WHERE sr.STATUS = 'PENDING' AND ts.ISACTIVE = 1
+            ORDER BY sr.REQTIME ASC
+        `);
+
+        res.json({ tables, orders, requests });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถโหลดข้อมูลแดชบอร์ดได้' });
+    }
+});
+
+// สร้าง QR Code ประจำโต๊ะแบบ Internal Data URL
+app.get('/api/staff/tables/:tableId/qr', verifyStaff(), async (req, res) => {
+    const tableId = parseInt(req.params.tableId, 10);
+    if (isNaN(tableId)) return res.status(400).json({ error: 'รหัสโต๊ะไม่ถูกต้อง' });
+
+    try {
+        const [sessions] = await pool.query(
+            'SELECT SESSION_TOKEN FROM TABLE_SESSION WHERE TABLEID = ? AND ISACTIVE = 1 ORDER BY SESSIONID DESC LIMIT 1',
+            [tableId]
+        );
+        if (sessions.length === 0) return res.status(404).json({ error: 'โต๊ะนี้ยังไม่เปิดให้บริการ' });
+
+        const scanUrl = `${req.protocol}://${req.get('host')}/scan/${tableId}`;
+        const directUrl = `${req.protocol}://${req.get('host')}/?token=${sessions[0].SESSION_TOKEN}`;
+        const qrDataUrl = await QRCode.toDataURL(scanUrl, { width: 260, margin: 2 });
+
+        res.json({ qrDataUrl, scanUrl, directUrl });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถสร้าง QR Code ได้' });
+    }
+});
+
+// เปิดโต๊ะ (ป้องกันการเปิดซ้ำซ้อน)
+app.post('/api/staff/tables/:tableId/open', verifyStaff(), async (req, res) => {
+    const tableId = parseInt(req.params.tableId, 10);
+    if (isNaN(tableId)) return res.status(400).json({ error: 'รหัสโต๊ะไม่ถูกต้อง' });
+
+    const conn = await pool.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [existing] = await conn.query('SELECT SESSIONID FROM TABLE_SESSION WHERE TABLEID = ? AND ISACTIVE = 1 FOR UPDATE', [tableId]);
+        if (existing.length > 0) {
+            throw new Error('โต๊ะนี้ถูกเปิดใช้งานอยู่แล้ว ไม่สามารถเปิดซ้ำได้');
+        }
+
+        const token = crypto.randomBytes(16).toString('hex');
+        await conn.query('UPDATE DINING_TABLE SET STATUS = "OCCUPIED" WHERE TABLEID = ?', [tableId]);
+        await conn.query('INSERT INTO TABLE_SESSION (TABLEID, SESSION_TOKEN, ISACTIVE) VALUES (?, ?, 1)', [tableId, token]);
+        await conn.commit();
+
+        io.to('staff_room').emit('staff_update', { type: 'TABLE_OPENED' });
+        res.json({ success: true });
+    } catch (err) {
+        await conn.rollback();
+        res.status(400).json({ error: err.message });
+    } finally {
+        conn.release();
+    }
+});
+
+// เปลี่ยนสถานะออเดอร์ (พนักงานทุกคนที่ล็อกอินเข้ามาอัปเดตสถานะและยกเลิกออเดอร์ได้)
+app.patch('/api/staff/orders/:orderId/status', verifyStaff(), async (req, res) => {
+    const orderId = parseInt(req.params.orderId, 10);
+    const { status } = req.body;
+    const allowedStatuses = ['COOKING', 'SERVED', 'CANCELLED'];
+
+    if (isNaN(orderId) || !allowedStatuses.includes(status)) {
+        return res.status(400).json({ error: 'สถานะออเดอร์ไม่ถูกต้อง' });
+    }
+
+    try {
+        const [ordRows] = await pool.query(
+            `SELECT ts.SESSION_TOKEN FROM ORDERS o 
+             JOIN TABLE_SESSION ts ON o.SESSIONID = ts.SESSIONID 
+             WHERE o.ORDERID = ?`,
+            [orderId]
+        );
+        if (ordRows.length === 0) return res.status(404).json({ error: 'ไม่พบออเดอร์' });
+
+        await pool.query('UPDATE ORDERS SET ORDERSTATUS = ?, EMPID = ? WHERE ORDERID = ?', [status, req.staff.empId, orderId]);
+
+        io.to(`table_${ordRows[0].SESSION_TOKEN}`).emit('order_status_changed', { orderId, status });
+        io.to('staff_room').emit('staff_update', { type: 'ORDER_UPDATED', orderId });
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถอัปเดตสถานะออเดอร์ได้' });
+    }
+});
+
+app.patch('/api/staff/service-requests/:reqId/done', verifyStaff(), async (req, res) => {
+    const reqId = parseInt(req.params.reqId, 10);
+    if (isNaN(reqId)) return res.status(400).json({ error: 'รหัสคำขอไม่ถูกต้อง' });
+
+    try {
+        await pool.query('UPDATE SERVICE_REQUEST SET STATUS = "DONE" WHERE REQID = ?', [reqId]);
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถอัปเดตคำขอได้' });
+    }
+});
+
+// เช็คบิล & ปิดโต๊ะ (คำนวณยอดเงินใน Server + ป้องกันบิลซ้ำ + เช็กออเดอร์ค้าง)
+app.post('/api/staff/tables/:tableId/checkout', verifyStaff(), async (req, res) => {
+    const tableId = parseInt(req.params.tableId, 10);
+    const { payMethod, forceClose } = req.body;
+    const allowedPayMethods = ['QR PromptPay', 'เงินสด (Cash)'];
+
+    if (isNaN(tableId) || !allowedPayMethods.includes(payMethod)) {
+        return res.status(400).json({ error: 'ข้อมูลการชำระเงินไม่ถูกต้อง' });
+    }
+
+    const conn = await pool.getConnection();
+    try {
+        await conn.beginTransaction();
+
+        const [sessions] = await conn.query(
+            'SELECT SESSIONID, SESSION_TOKEN FROM TABLE_SESSION WHERE TABLEID = ? AND ISACTIVE = 1 FOR UPDATE',
+            [tableId]
+        );
+        if (sessions.length === 0) throw new Error('โต๊ะนี้ถูกปิดบิลไปแล้ว');
+        const session = sessions[0];
+
+        const [unserved] = await conn.query(
+            `SELECT COUNT(*) AS cnt FROM ORDERS WHERE SESSIONID = ? AND ORDERSTATUS IN ('PENDING', 'COOKING')`,
+            [session.SESSIONID]
+        );
+        if (unserved[0].cnt > 0 && !forceClose) {
+            throw new Error(`ยังมีออเดอร์ค้างในครัว ${unserved[0].cnt} รายการ กรุณาเสิร์ฟให้ครบก่อนเช็คบิล`);
+        }
+
+        const [sumRes] = await conn.query(
+            `SELECT COALESCE(SUM(oi.QUANTITY * oi.UNITPRICE), 0) AS serverTotal
+             FROM ORDERS o 
+             JOIN ORDER_ITEM oi ON o.ORDERID = oi.ORDERID
+             WHERE o.SESSIONID = ? AND o.ORDERSTATUS != 'CANCELLED'`,
+            [session.SESSIONID]
+        );
+        const serverTotal = Number(sumRes[0].serverTotal);
+
+        await conn.query(
+            'INSERT INTO PAYMENT (SESSIONID, TOTALAMOUNT, PAYMETHOD) VALUES (?, ?, ?)',
+            [session.SESSIONID, serverTotal, payMethod]
+        );
+        await conn.query('UPDATE TABLE_SESSION SET ISACTIVE = 0, CLOSED_AT = NOW() WHERE SESSIONID = ?', [session.SESSIONID]);
+        await conn.query('UPDATE DINING_TABLE SET STATUS = "AVAILABLE" WHERE TABLEID = ?', [tableId]);
+
+        await conn.commit();
+        sharedCarts.delete(session.SESSION_TOKEN);
+        io.to(`table_${session.SESSION_TOKEN}`).emit('session_closed', { sessionId: session.SESSIONID });
+        io.to('staff_room').emit('staff_update', { type: 'TABLE_CLOSED' });
+        res.json({ success: true, totalAmount: serverTotal });
+    } catch (err) {
+        await conn.rollback();
+        res.status(400).json({ error: err.message });
+    } finally {
+        conn.release();
+    }
+});
+
+// ประวัติบิลย้อนหลัง
+app.get('/api/staff/history', verifyStaff(), async (req, res) => {
+    try {
+        const [payments] = await pool.query(`
+            SELECT p.*, ts.OPENED_AT, ts.CLOSED_AT, dt.TABLENO
+            FROM PAYMENT p
+            JOIN TABLE_SESSION ts ON p.SESSIONID = ts.SESSIONID
+            JOIN DINING_TABLE dt ON ts.TABLEID = dt.TABLEID
+            ORDER BY p.PAIDAT DESC LIMIT 50
+        `);
+
+        for (let pay of payments) {
+            const [items] = await pool.query(`
+                SELECT oi.QUANTITY, oi.UNITPRICE, oi.SPECIALNOTE, mi.ITEMNAME, sg.GUESTNAME
+                FROM ORDERS o
+                JOIN ORDER_ITEM oi ON o.ORDERID = oi.ORDERID
+                JOIN MENU_ITEM mi ON oi.ITEMID = mi.ITEMID
+                LEFT JOIN SESSION_GUEST sg ON oi.GUESTID = sg.GUESTID
+                WHERE o.SESSIONID = ? AND o.ORDERSTATUS != 'CANCELLED'
+            `, [pay.SESSIONID]);
+            pay.items = items;
+        }
+
+        res.json({ payments });
+    } catch (err) {
+        res.status(500).json({ error: 'ไม่สามารถโหลดประวัติบิลได้' });
+    }
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => console.log(`Secure Server running on port ${PORT}`));
